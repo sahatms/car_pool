@@ -17,9 +17,13 @@ class BookingController extends Controller
 {
     public function index()
     {
-        $bookings = Booking::with(['borrower', 'vehicle'])
-            ->latest()
-            ->get();
+        $bookings = Booking::with([
+    'borrower',
+    'vehicle',
+    'vehicleUsage.vehicleReturn'
+])
+    ->latest()
+    ->get();
 
         return response()->json([
             'message' => 'Daftar booking berhasil diambil.',
