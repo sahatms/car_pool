@@ -1,5 +1,5 @@
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import "./App.css";
 
 import UserLayout from "./layouts/UserLayout";
@@ -15,19 +15,29 @@ import KendaraanAdmin from "./pages/admin/KendaraanAdmin";
 import ManajemenBookingAdmin from "./pages/admin/ManajemenBookingAdmin";
 import PenggunaanPengembalianAdmin from "./pages/admin/PenggunaanPengembalianAdmin";
 import MaintenanceAdmin from "./pages/admin/MaintenanceAdmin";
+import TaxAdmin from "./pages/admin/TaxAdmin";
 
 import { useAuth } from "./context/AuthContext";
 import { getVehicles, createBooking } from "./services/api";
+import {
+  getVehicleStatusLabel as getVehicleStatus,
+  parseDateTime,
+} from "./utils/bookingStatus";
+import { saveBookingReference } from "./utils/bookingHistory";
+import { checkLatestAvailability } from "./utils/availability";
 
-function getVehicleStatus(status) {
-  const statuses = {
-    active: "Tersedia",
-    booked: "Sedang Dipinjam",
-    inactive: "Tidak Aktif",
-  };
-
-  return statuses[status] || status;
-}
+const EMPTY_BOOKING = {
+  full_name: "",
+  employee_number: "",
+  department: "",
+  phone_number: "",
+  destination: "",
+  purpose: "",
+  passenger_count: 1,
+  driver_name: "",
+  start_datetime: "",
+  end_datetime: "",
+};
 
 export default function App() {
   const { user, loading: authLoading, logout } = useAuth();
@@ -42,22 +52,12 @@ export default function App() {
   const [selectedVehicle, setSelectedVehicle] = useState(null);
   const [search, setSearch] = useState("");
 
-  const [booking, setBooking] = useState({
-    full_name: "",
-    employee_number: "",
-    department: "",
-    phone_number: "",
-    destination: "",
-    purpose: "",
-    passenger_count: "",
-    driver_name: "",
-    start_datetime: "",
-    end_datetime: "",
-  });
+  const [booking, setBooking] = useState(EMPTY_BOOKING);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const [history, setHistory] = useState([]);
+  const [historyNotice, setHistoryNotice] = useState("");
+  const [calendarRefreshToken, setCalendarRefreshToken] = useState(0);
   const [vehicles, setVehicles] = useState([]);
   const [loadingVehicles, setLoadingVehicles] = useState(true);
   const [vehicleError, setVehicleError] = useState("");
@@ -111,54 +111,115 @@ export default function App() {
   ).length;
 
   function openBooking(vehicle) {
+    if (vehicle.status !== "active") return;
+
     setSelectedVehicle(vehicle);
+    setBooking((current) => ({
+      ...current,
+      start_datetime: "",
+      end_datetime: "",
+    }));
+    setErrorMessage("");
     setPage("booking");
+  }
+
+  // Dipanggil kalender setiap kali pilihan jadwal berubah.
+  const handleScheduleChange = useCallback(({ start_datetime, end_datetime }) => {
+    setBooking((current) =>
+      current.start_datetime === start_datetime &&
+      current.end_datetime === end_datetime
+        ? current
+        : { ...current, start_datetime, end_datetime }
+    );
+  }, []);
+
+  function validateBooking() {
+    const required = {
+      full_name: "Nama peminjam",
+      department: "Unit / Bagian",
+      phone_number: "Nomor telepon",
+      destination: "Tujuan peminjaman",
+      purpose: "Keperluan peminjaman",
+      driver_name: "Nama pengemudi",
+    };
+
+    const missing = Object.entries(required)
+      .filter(([key]) => !String(booking[key] || "").trim())
+      .map(([, label]) => label);
+
+    if (missing.length > 0) {
+      return `Lengkapi data berikut: ${missing.join(", ")}.`;
+    }
+
+    if (!booking.start_datetime || !booking.end_datetime) {
+      return "Pilih tanggal, jam mulai, dan jam selesai pada kalender.";
+    }
+
+    const start = parseDateTime(booking.start_datetime);
+    const end = parseDateTime(booking.end_datetime);
+
+    if (end <= start) {
+      return "Waktu selesai harus lebih besar daripada waktu mulai.";
+    }
+
+    if (start < new Date()) {
+      return "Waktu mulai sudah lewat. Silakan pilih jadwal lain.";
+    }
+
+    if (Number(booking.passenger_count) < 1) {
+      return "Jumlah penumpang minimal 1 orang.";
+    }
+
+    return null;
   }
 
   async function submitBooking(event) {
     event.preventDefault();
 
-    if (!selectedVehicle) return;
+    if (!selectedVehicle || submitting) return;
 
-    setSubmitting(true);
     setErrorMessage("");
 
+    const validationError = validateBooking();
+
+    if (validationError) {
+      setErrorMessage(validationError);
+      return;
+    }
+
+    setSubmitting(true);
+
     try {
+      // Cek ulang dengan data terbaru. Backend tetap penentu akhir.
+      const latestError = await checkLatestAvailability(
+        selectedVehicle.id,
+        parseDateTime(booking.start_datetime),
+        parseDateTime(booking.end_datetime)
+      );
+
+      if (latestError) {
+        setErrorMessage(latestError);
+        setCalendarRefreshToken((value) => value + 1);
+        return;
+      }
+
       const result = await createBooking({
         ...booking,
         vehicle_id: selectedVehicle.id,
         passenger_count: Number(booking.passenger_count),
       });
 
-      const newBooking = {
-        id: result.data.id,
-        bookingCode: result.data.booking_code,
-        name: booking.full_name,
-        vehicle: selectedVehicle,
-        startDate: booking.start_datetime,
-        endDate: booking.end_datetime,
-        downloadUrl: result.download_url,
-        status: result.data.status,
-        adminNotes: result.data.admin_notes,
-      };
-
-      setHistory((items) => [newBooking, ...items]);
+      saveBookingReference(result.data.id, result.access_token);
+      setCalendarRefreshToken((value) => value + 1);
+      setHistoryNotice(
+        `Pengajuan ${result.data.booking_code} berhasil dikirim dan menunggu persetujuan admin.`
+      );
+      setBooking(EMPTY_BOOKING);
       setPage("history");
-
-      setBooking({
-        full_name: "",
-        employee_number: "",
-        department: "",
-        phone_number: "",
-        destination: "",
-        purpose: "",
-        passenger_count: 1,
-        driver_name: "",
-        start_datetime: "",
-        end_datetime: "",
-      });
     } catch (error) {
       setErrorMessage(error.message);
+      // Jadwal mungkin baru saja terisi: muat ulang kalender.
+      setCalendarRefreshToken((value) => value + 1);
     } finally {
       setSubmitting(false);
     }
@@ -216,12 +277,7 @@ export default function App() {
 
         {page === "maintenance" && <MaintenanceAdmin />}
 
-        {page === "tax" && (
-          <div className="admin-page-placeholder">
-            <h2>Pajak Kendaraan</h2>
-            <p>Halaman pengelolaan pajak akan dibuat berikutnya.</p>
-          </div>
-        )}
+        {page === "tax" && <TaxAdmin />}
       </AdminLayout>
     );
   }
@@ -251,11 +307,16 @@ export default function App() {
           submitting={submitting}
           errorMessage={errorMessage}
           cancelBooking={cancelBooking}
+          onScheduleChange={handleScheduleChange}
+          calendarRefreshToken={calendarRefreshToken}
         />
       )}
 
       {page === "history" && (
-        <RiwayatBooking history={history} />
+        <RiwayatBooking
+          notice={historyNotice}
+          onDismissNotice={() => setHistoryNotice("")}
+        />
       )}
     </UserLayout>
   );

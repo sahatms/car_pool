@@ -136,26 +136,152 @@ export async function getAdminBookings() {
   return result.data || [];
 }
 
-export async function rejectAdminBooking(id) {
-  const response = await fetch(`${API_URL}/bookings/${id}/status`, {
-    method: "PATCH",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${getToken()}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      status: "rejected",
-    }),
+// Menggabungkan pesan error validasi Laravel (422) menjadi satu teks.
+function extractError(result, fallback) {
+  if (result?.errors) {
+    return Object.values(result.errors).flat().join("\n");
+  }
+
+  return result?.message || fallback;
+}
+
+async function readJson(response) {
+  try {
+    return await response.json();
+  } catch {
+    return {};
+  }
+}
+
+// PUBLIK: kalender ketersediaan kendaraan (tanpa data pribadi).
+// startDate & endDate berformat YYYY-MM-DD.
+export async function getVehicleAvailability(vehicleId, startDate, endDate) {
+  const params = new URLSearchParams({
+    start_date: startDate,
+    end_date: endDate,
   });
 
-  const result = await response.json();
+  const response = await fetch(
+    `${API_URL}/vehicles/${vehicleId}/availability?${params}`,
+    { headers: { Accept: "application/json" } }
+  );
+
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal menolak pengajuan booking.");
+    throw new Error(
+      extractError(result, "Gagal mengambil jadwal ketersediaan kendaraan.")
+    );
   }
 
   return result;
+}
+
+// PUBLIK: status satu booking untuk Riwayat (butuh token booking).
+export async function trackBooking(id, token) {
+  const response = await fetch(`${API_URL}/bookings/${id}/track/${token}`, {
+    headers: { Accept: "application/json" },
+  });
+
+  const result = await readJson(response);
+
+  if (!response.ok) {
+    const error = new Error(
+      extractError(result, "Gagal mengambil status booking.")
+    );
+    error.status = response.status;
+    throw error;
+  }
+
+  return result.data;
+}
+
+// ADMIN: detail booking
+export async function getAdminBookingDetail(id) {
+  const response = await fetch(`${API_URL}/bookings/${id}`, {
+    headers: getAuthHeaders(),
+  });
+
+  const result = await readJson(response);
+
+  if (!response.ok) {
+    throw new Error(extractError(result, "Gagal mengambil detail booking."));
+  }
+
+  return result.data;
+}
+
+// ADMIN: menyetujui booking pending
+export async function approveAdminBooking(id, payload) {
+  const response = await fetch(`${API_URL}/bookings/${id}/approve`, {
+    method: "PATCH",
+    headers: {
+      ...getAuthHeaders(),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const result = await readJson(response);
+
+  if (!response.ok) {
+    throw new Error(extractError(result, "Gagal menyetujui booking."));
+  }
+
+  return result;
+}
+
+// ADMIN: membatalkan booking pending / approved
+export async function cancelAdminBooking(id, payload = {}) {
+  const response = await fetch(`${API_URL}/bookings/${id}/cancel`, {
+    method: "PATCH",
+    headers: {
+      ...getAuthHeaders(),
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const result = await readJson(response);
+
+  if (!response.ok) {
+    throw new Error(extractError(result, "Gagal membatalkan booking."));
+  }
+
+  return result;
+}
+
+// ADMIN: unduh laporan rekap booking (PDF)
+// params: { start_date, end_date, vehicle_id?, status? }
+export async function downloadBookingReport(params) {
+  const query = new URLSearchParams(
+    Object.fromEntries(
+      Object.entries(params).filter(([, value]) => value !== "" && value != null)
+    )
+  );
+
+  const response = await fetch(`${API_URL}/reports/bookings/pdf?${query}`, {
+    headers: {
+      Authorization: `Bearer ${getToken()}`,
+      Accept: "application/pdf, application/json",
+    },
+  });
+
+  if (!response.ok) {
+    const result = await readJson(response);
+    throw new Error(extractError(result, "Gagal mengunduh laporan."));
+  }
+
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+
+  link.href = url;
+  link.download = `Laporan-Booking-${params.start_date}_${params.end_date}.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 // Mengambil catatan pajak untuk Admin
@@ -177,6 +303,64 @@ export async function getAdminTaxRecords() {
   return result.data || [];
 }
 
+export async function createAdminTaxRecord(payload) {
+  const response = await fetch(`${API_URL}/vehicle-tax-records`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${getToken()}`,
+    },
+    body: payload,
+  });
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    throw new Error(result.message || "Gagal menambahkan data pajak.");
+  }
+
+  return result;
+}
+
+export async function updateAdminTaxRecord(id, payload) {
+  payload.append("_method", "PUT");
+
+  const response = await fetch(`${API_URL}/vehicle-tax-records/${id}`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${getToken()}`,
+    },
+    body: payload,
+  });
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    throw new Error(result.message || "Gagal memperbarui data pajak.");
+  }
+
+  return result;
+}
+
+export async function deleteAdminTaxRecord(id) {
+  const response = await fetch(`${API_URL}/vehicle-tax-records/${id}`, {
+    method: "DELETE",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${getToken()}`,
+    },
+  });
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    throw new Error(result.message || "Gagal menghapus data pajak.");
+  }
+
+  return result;
+}
+
 // ADMIN: Mengambil daftar kendaraan
 export const getAdminVehicles = async () => {
   const response = await fetch(`${API_URL}/vehicles`, {
@@ -192,7 +376,6 @@ export const getAdminVehicles = async () => {
     throw new Error(result.message || "Gagal mengambil data kendaraan.");
   }
 
-  console.log("RESPONS API VEHICLES:", result);
   return result.data || [];
 };
 
@@ -318,6 +501,27 @@ export const getAdminMaintenances = async () => {
 
   if (!response.ok) {
     throw new Error(result.message || "Gagal mengambil data maintenance.");
+  }
+
+  return result;
+};
+
+export const deleteAdminMaintenance = async (id) => {
+  const response = await fetch(
+    `${API_URL}/vehicle-maintenances/${id}`,
+    {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${getToken()}`,
+        Accept: "application/json",
+      },
+    }
+  );
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    throw new Error(result.message || "Gagal menghapus maintenance.");
   }
 
   return result;

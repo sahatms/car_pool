@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Vehicle;
 use App\Models\Booking;
+use App\Services\BookingAvailabilityService;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -64,8 +66,11 @@ class VehicleController extends Controller
         ]);
     }
 
-    public function update(Request $request, string $id)
-    {
+    public function update(
+        Request $request,
+        string $id,
+        BookingAvailabilityService $availability
+    ) {
         $vehicle = Vehicle::findOrFail($id);
 
         $validated = $request->validate([
@@ -94,37 +99,87 @@ class VehicleController extends Controller
             'photo' => ['nullable', 'string', 'max:255'],
         ]);
 
-        if (isset($validated['status'])) {
+        $affectedBookings = 0;
 
-            if ($vehicle->status === 'booked') {
-                throw ValidationException::withMessages([
-                    'status' => [
-                        'Status kendaraan tidak dapat diubah karena kendaraan sedang dipinjam.',
-                    ],
-                ]);
-            }
-
-            if ($validated['status'] === 'active') {
-                $maintenanceInProgress = $vehicle->maintenances()
-                    ->whereIn('status', ['scheduled', 'in_progress'])
-                    ->exists();
-
-                if ($maintenanceInProgress) {
+        if (
+            isset($validated['status'])
+            && $validated['status'] !== $vehicle->status
+        ) {
+            if ($validated['status'] === Vehicle::STATUS_ACTIVE) {
+                if ($availability->isUnderMaintenanceNow($vehicle)) {
                     throw ValidationException::withMessages([
                         'status' => [
-                            'Kendaraan tidak dapat diaktifkan karena masih memiliki jadwal atau proses maintenance.',
+                            'Kendaraan tidak dapat diaktifkan karena masih menjalani maintenance. Selesaikan atau batalkan maintenance terlebih dahulu.',
                         ],
                     ]);
                 }
+            } else {
+                // Booking yang sudah ada tetap tersimpan; admin perlu
+                // meninjau dan membatalkannya bila diperlukan.
+                $affectedBookings = Booking::where('vehicle_id', $vehicle->id)
+                    ->whereIn('status', Booking::SCHEDULE_LOCKING_STATUSES)
+                    ->where('end_datetime', '>', now())
+                    ->count();
             }
         }
 
         $vehicle->update($validated);
 
+        $message = 'Kendaraan berhasil diperbarui.';
+
+        if ($affectedBookings > 0) {
+            $message .= " Perhatian: terdapat {$affectedBookings} booking pending/approved mendatang untuk kendaraan ini. Tinjau dan batalkan bila perlu.";
+        }
+
         return response()->json([
-            'message' => 'Kendaraan berhasil diperbarui.',
+            'message' => $message,
             'data' => $vehicle->fresh(),
+            'affected_bookings' => $affectedBookings,
         ]);
+    }
+
+    /**
+     * PUBLIK: kalender ketersediaan kendaraan.
+     * GET /vehicles/{id}/availability?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD
+     * Default: bulan berjalan.
+     */
+    public function availability(
+        Request $request,
+        string $id,
+        BookingAvailabilityService $availability
+    ) {
+        $validated = $request->validate([
+            'start_date' => ['nullable', 'date_format:Y-m-d'],
+            'end_date' => [
+                'nullable',
+                'date_format:Y-m-d',
+                'after_or_equal:start_date',
+            ],
+        ]);
+
+        $vehicle = Vehicle::findOrFail($id);
+
+        $startDate = isset($validated['start_date'])
+            ? Carbon::parse($validated['start_date'])
+            : now()->startOfMonth();
+
+        $endDate = isset($validated['end_date'])
+            ? Carbon::parse($validated['end_date'])
+            : $startDate->copy()->endOfMonth();
+
+        $maxDays = (int) config('carpool.availability_max_range_days', 62);
+
+        if ($startDate->diffInDays($endDate) + 1 > $maxDays) {
+            throw ValidationException::withMessages([
+                'end_date' => [
+                    "Rentang tanggal maksimal {$maxDays} hari.",
+                ],
+            ]);
+        }
+
+        return response()->json(
+            $availability->calendar($vehicle, $startDate, $endDate)
+        );
     }
 
     public function destroy(string $id)

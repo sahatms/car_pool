@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getAdminMaintenances, getAdminVehicles } from "../../services/api";
+import { getAdminMaintenances, getAdminVehicles, deleteAdminMaintenance } from "../../services/api";
 import Toast from "../../components/common/Toast";
 
 export default function MaintenanceAdmin() {
@@ -9,6 +9,8 @@ export default function MaintenanceAdmin() {
     const [error, setError] = useState("");
     const [showForm, setShowForm] = useState(false);
     const [toast, setToast] = useState(null);
+    const [selectedMaintenance, setSelectedMaintenance] = useState(null);
+    const [editingMaintenance, setEditingMaintenance] = useState(null);
 
     const [formData, setFormData] = useState({
         vehicle_id: "",
@@ -62,32 +64,49 @@ export default function MaintenanceAdmin() {
             const payload = new FormData();
 
             Object.entries(formData).forEach(([key, value]) => {
+                if (key === "activate_vehicle") return;
+
                 if (value !== null && value !== "") {
                     payload.append(key, value);
                 }
             });
 
-            const response = await fetch(
-                "http://127.0.0.1:8000/api/vehicle-maintenances",
-                {
-                    method: "POST",
-                    headers: {
-                        Authorization: `Bearer ${localStorage.getItem("car_pool_admin_token")}`,
-                        Accept: "application/json",
-                    },
-                    body: payload,
-                }
-            );
+            // Aktifkan kembali kendaraan hanya bila admin menyatakan layak.
+            if (editingMaintenance && formData.activate_vehicle) {
+                payload.append("activate_vehicle", "1");
+            }
+
+            if (editingMaintenance) {
+                payload.append("_method", "PUT");
+            }
+
+            const url = editingMaintenance
+                ? `http://127.0.0.1:8000/api/vehicle-maintenances/${editingMaintenance.id}`
+                : "http://127.0.0.1:8000/api/vehicle-maintenances";
+
+            const response = await fetch(url, {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${localStorage.getItem("car_pool_admin_token")}`,
+                    Accept: "application/json",
+                },
+                body: payload,
+            });
 
             const result = await response.json();
 
             if (!response.ok) {
                 throw new Error(
-                    result.message || "Gagal menambahkan data maintenance."
+                    result.errors
+                        ? Object.values(result.errors).flat().join("\n")
+                        : result.message || "Gagal menambahkan data maintenance."
                 );
             }
 
+            const isEditing = Boolean(editingMaintenance);
+
             setShowForm(false);
+            setEditingMaintenance(null);
 
             setFormData({
                 vehicle_id: "",
@@ -105,13 +124,40 @@ export default function MaintenanceAdmin() {
             await loadMaintenances();
 
             setToast({
-                message: "Data maintenance berhasil ditambahkan!",
                 type: "success",
+                message: isEditing
+                    ? "Maintenance berhasil diperbarui."
+                    : "Maintenance berhasil ditambahkan.",
             });
         } catch (err) {
             setToast({
                 message: err.message || "Gagal menyimpan data maintenance.",
                 type: "error",
+            });
+        }
+    };
+
+    const handleDelete = async (id) => {
+        const confirmed = window.confirm(
+            "Apakah kamu yakin ingin menghapus catatan maintenance ini?"
+        );
+
+        if (!confirmed) return;
+
+        try {
+            await deleteAdminMaintenance(id);
+
+            await loadMaintenances();
+            await loadVehicles();
+
+            setToast({
+                type: "success",
+                message: "Data maintenance berhasil dihapus.",
+            });
+        } catch (error) {
+            setToast({
+                type: "error",
+                message: error.message || "Gagal menghapus maintenance.",
             });
         }
     };
@@ -145,9 +191,6 @@ export default function MaintenanceAdmin() {
 
     return (
         <section className="page-content maintenance-page">
-            <span className="eyebrow">MANAJEMEN KENDARAAN</span>
-            <h1 className="page-title">Maintenance Kendaraan</h1>
-            <p>Kelola jadwal dan riwayat maintenance kendaraan.</p>
             <button
                 className="maintenance-add-btn"
                 onClick={() => setShowForm(true)}
@@ -172,6 +215,7 @@ export default function MaintenanceAdmin() {
                             <th>Tanggal Mulai</th>
                             <th>Tanggal Selesai</th>
                             <th>Status</th>
+                            <th>Aksi</th>
                         </tr>
                     </thead>
 
@@ -186,16 +230,122 @@ export default function MaintenanceAdmin() {
                                 <td>{maintenance.start_date}</td>
                                 <td>{maintenance.end_date || "-"}</td>
                                 <td>{getMaintenanceStatusLabel(maintenance.status)}</td>
+                                <td>
+                                    <div className="maintenance-action-buttons">
+                                        <button
+                                            className="btn-edit"
+                                            onClick={() => setSelectedMaintenance(maintenance)}
+                                        >
+                                            Lihat Detail
+                                        </button>
+
+                                        <button
+                                            className="btn-edit"
+                                            onClick={() => {
+                                                setEditingMaintenance(maintenance);
+                                                setFormData({
+                                                    vehicle_id: maintenance.vehicle_id || "",
+                                                    maintenance_type: maintenance.maintenance_type || "routine_service",
+                                                    start_date: maintenance.start_date || "",
+                                                    end_date: maintenance.end_date || "",
+                                                    odometer: maintenance.odometer ?? "",
+                                                    workshop_name: maintenance.workshop_name || "",
+                                                    cost: maintenance.cost ?? "",
+                                                    status: maintenance.status || "scheduled",
+                                                    description: maintenance.description || "",
+                                                    receipt: null,
+                                                });
+                                                setShowForm(true);
+                                            }}
+                                        >
+                                            Edit
+                                        </button>
+                                        <button
+                                            className="btn-delete"
+                                            onClick={() => handleDelete(maintenance.id)}
+                                        >
+                                            Hapus
+                                        </button>
+                                    </div>
+                                </td>
                             </tr>
                         ))}
                     </tbody>
                 </table>
             )}
 
+            {selectedMaintenance && (
+                <div className="modal-overlay maintenance-detail-overlay">
+                    <div className="modal-content maintenance-detail-content">
+                        <h2>Detail Maintenance</h2>
+
+                        <div className="maintenance-detail-list">
+                            <p>
+                                <strong>Kendaraan:</strong>{" "}
+                                {selectedMaintenance.vehicle?.brand || "-"}{" "}
+                                {selectedMaintenance.vehicle?.license_plate || ""}
+                            </p>
+
+                            <p>
+                                <strong>Jenis Maintenance:</strong>{" "}
+                                {getMaintenanceTypeLabel(selectedMaintenance.maintenance_type)}
+                            </p>
+
+                            <p>
+                                <strong>Tanggal Mulai:</strong>{" "}
+                                {selectedMaintenance.start_date || "-"}
+                            </p>
+
+                            <p>
+                                <strong>Tanggal Selesai:</strong>{" "}
+                                {selectedMaintenance.end_date || "-"}
+                            </p>
+
+                            <p>
+                                <strong>Odometer:</strong>{" "}
+                                {selectedMaintenance.odometer ?? "-"}
+                            </p>
+
+                            <p>
+                                <strong>Nama Bengkel:</strong>{" "}
+                                {selectedMaintenance.workshop_name || "-"}
+                            </p>
+
+                            <p>
+                                <strong>Biaya:</strong>{" "}
+                                {selectedMaintenance.cost
+                                    ? `Rp ${Number(selectedMaintenance.cost).toLocaleString("id-ID")}`
+                                    : "-"}
+                            </p>
+
+                            <p>
+                                <strong>Status:</strong>{" "}
+                                {getMaintenanceStatusLabel(selectedMaintenance.status)}
+                            </p>
+
+                            <p>
+                                <strong>Deskripsi:</strong>{" "}
+                                {selectedMaintenance.description || "-"}
+                            </p>
+                        </div>
+
+                        <button
+                            type="button"
+                            className="btn-cancel"
+                            onClick={() => setSelectedMaintenance(null)}
+                        >
+                            Tutup
+                        </button>
+                    </div>
+                </div>
+            )}
+
             {showForm && (
                 <div className="modal-overlay maintenance-modal-overlay">
                     <div className="modal-content maintenance-modal-content">
-                        <h2>Tambah Maintenance</h2>
+                        <h2>
+                            {editingMaintenance ? "Edit Maintenance" : "Tambah Maintenance"}
+                        </h2>
 
                         <form onSubmit={handleSubmit}>
                             <label>Kendaraan</label>
@@ -282,6 +432,22 @@ export default function MaintenanceAdmin() {
                                 <option value="cancelled">Dibatalkan</option>
                             </select>
 
+                            {editingMaintenance && formData.status === "completed" && (
+                                <label className="checkbox-row">
+                                    <input
+                                        type="checkbox"
+                                        checked={Boolean(formData.activate_vehicle)}
+                                        onChange={(e) =>
+                                            setFormData((prev) => ({
+                                                ...prev,
+                                                activate_vehicle: e.target.checked,
+                                            }))
+                                        }
+                                    />
+                                    Kendaraan sudah layak — aktifkan kembali (active)
+                                </label>
+                            )}
+
                             <label>Deskripsi</label>
                             <textarea
                                 name="description"
@@ -303,8 +469,8 @@ export default function MaintenanceAdmin() {
                                     Batal
                                 </button>
 
-                                <button type="submit" className="btn-primary">
-                                    Simpan Maintenance
+                                <button type="submit">
+                                    {editingMaintenance ? "Simpan Perubahan" : "Simpan Maintenance"}
                                 </button>
                             </div>
                         </form>

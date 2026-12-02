@@ -11,6 +11,18 @@ function getVehicleReturn(usage) {
     return usage?.vehicle_return || usage?.vehicleReturn;
 }
 
+function getUsageStatusLabel(booking, usage) {
+    if (booking.status === "approved") {
+        return usage ? "Sedang Digunakan" : "Siap Digunakan";
+    }
+
+    return {
+        pending: "Menunggu Persetujuan",
+        cancelled: "Dibatalkan",
+        completed: "Selesai",
+    }[booking.status] || booking.status;
+}
+
 function formatDate(date) {
     if (!date) return "-";
 
@@ -49,6 +61,7 @@ export default function PenggunaanPengembalianAdmin() {
         odometer_end: "",
         vehicle_condition: "baik",
         return_notes: "",
+        mark_vehicle_inactive: false,
     });
 
     async function loadBookings() {
@@ -70,6 +83,7 @@ export default function PenggunaanPengembalianAdmin() {
     }, []);
 
     function openUsageForm(booking) {
+        setError("");
         setSelectedBooking(booking);
 
         setUsageForm({
@@ -91,6 +105,7 @@ export default function PenggunaanPengembalianAdmin() {
             odometer_end: "",
             vehicle_condition: "baik",
             return_notes: "",
+            mark_vehicle_inactive: false,
         });
     }
 
@@ -138,13 +153,15 @@ export default function PenggunaanPengembalianAdmin() {
             setSaving(true);
             setError("");
 
-            await createVehicleReturn(usage.id, {
+            setSaving(true);
+
+            const result = await createVehicleReturn(usage.id, {
                 ...returnForm,
                 odometer_end: Number(returnForm.odometer_end),
             });
 
             setToast({
-                message: "Data pengembalian kendaraan berhasil disimpan!",
+                message: result.message || "Data pengembalian kendaraan berhasil disimpan!",
                 type: "success",
             });
 
@@ -155,6 +172,8 @@ export default function PenggunaanPengembalianAdmin() {
                 message: err.message || "Gagal menyimpan data.",
                 type: "error",
             });
+        } finally {
+            setSaving(false);
         }
     }
 
@@ -168,13 +187,6 @@ export default function PenggunaanPengembalianAdmin() {
 
     return (
         <section className="page-content">
-            <span className="eyebrow">OPERASIONAL KENDARAAN</span>
-            <h1 className="page-title">
-                Penggunaan & Pengembalian
-            </h1>
-            <p className="page-description">
-                Catat penggunaan dan pengembalian kendaraan berdasarkan booking.
-            </p>
 
             {loading ? (
                 <p>Memuat data booking...</p>
@@ -208,10 +220,11 @@ export default function PenggunaanPengembalianAdmin() {
 
                                     let action = "Belum tersedia";
 
-                                    if (booking.status === "pending" && !usage) {
+                                    // Penggunaan hanya untuk booking approved.
+                                    if (booking.status === "approved" && !usage) {
                                         action = "usage";
                                     } else if (
-                                        booking.status === "pending" &&
+                                        booking.status === "approved" &&
                                         usage &&
                                         !vehicleReturn
                                     ) {
@@ -237,13 +250,9 @@ export default function PenggunaanPengembalianAdmin() {
                                                 {formatDate(booking.start_datetime)}
                                             </td>
                                             <td>
-                                                {booking.status === "pending" && usage
-                                                    ? "Sedang Digunakan"
-                                                    : booking.status === "completed"
-                                                        ? "Selesai"
-                                                        : booking.status === "rejected"
-                                                            ? "Ditolak"
-                                                            : "Menunggu Penggunaan"}
+                                                <span className={`booking-status status-${booking.status}`}>
+                                                    {getUsageStatusLabel(booking, usage)}
+                                                </span>
                                             </td>
                                             <td>
                                                 {action === "usage" && (
@@ -262,12 +271,6 @@ export default function PenggunaanPengembalianAdmin() {
                                                     >
                                                         Catat Pengembalian
                                                     </button>
-                                                )}
-
-                                                {action === "completed" && (
-                                                    <span className="booking-status status-completed">
-                                                        Selesai
-                                                    </span>
                                                 )}
 
                                                 {usage && (
@@ -397,6 +400,8 @@ export default function PenggunaanPengembalianAdmin() {
                                             setReturnForm({
                                                 ...returnForm,
                                                 vehicle_condition: e.target.value,
+                                                // Usulan otomatis: kondisi tidak baik -> nonaktifkan.
+                                                mark_vehicle_inactive: e.target.value !== "baik",
                                             })
                                         }
                                     >
@@ -406,6 +411,20 @@ export default function PenggunaanPengembalianAdmin() {
                                             Perlu Perbaikan
                                         </option>
                                     </select>
+
+                                    <label className="checkbox-row">
+                                        <input
+                                            type="checkbox"
+                                            checked={returnForm.mark_vehicle_inactive}
+                                            onChange={(e) =>
+                                                setReturnForm({
+                                                    ...returnForm,
+                                                    mark_vehicle_inactive: e.target.checked,
+                                                })
+                                            }
+                                        />
+                                        Nonaktifkan kendaraan (tidak layak pakai, tindak lanjuti di Maintenance)
+                                    </label>
 
                                     <label>Catatan Pengembalian</label>
                                     <textarea

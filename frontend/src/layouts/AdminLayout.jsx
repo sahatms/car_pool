@@ -15,7 +15,9 @@ export default function AdminLayout({ page, setPage, onLogout, children }) {
         <div className="admin-layout">
             <aside className="admin-sidebar">
                 <div className="admin-brand">
-                    <div className="admin-brand-logo">CP</div>
+                    <div className="admin-brand-logo">
+                        <img src="/logoPdam.png" alt="Logo PDAM" />
+                    </div>
                     <div>
                         <h2>Car Pool</h2>
                         <span>Management System</span>

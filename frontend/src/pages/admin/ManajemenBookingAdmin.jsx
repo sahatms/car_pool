@@ -1,73 +1,158 @@
-import { useEffect, useState } from "react";
-import { getAdminBookings, rejectAdminBooking } from "../../services/api";
+import { useEffect, useMemo, useState } from "react";
+import {
+    downloadBookingReport,
+    getAdminBookings,
+    getVehicles,
+} from "../../services/api";
+import BookingDetailModal from "../../components/booking/BookingDetailModal";
+import Toast from "../../components/common/Toast";
+import {
+    formatDateTime,
+    getAdminBookingStatusLabel,
+} from "../../utils/bookingStatus";
+import { toDateKey } from "../../utils/schedule";
+
+const STATUS_FILTERS = [
+    { value: "", label: "Semua" },
+    { value: "pending", label: "Pending" },
+    { value: "approved", label: "Approved" },
+    { value: "cancelled", label: "Dibatalkan" },
+    { value: "completed", label: "Selesai" },
+];
+
+function defaultReportRange() {
+    const now = new Date();
+    return {
+        start_date: toDateKey(new Date(now.getFullYear(), now.getMonth(), 1)),
+        end_date: toDateKey(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
+        vehicle_id: "",
+        status: "",
+    };
+}
 
 function ManajemenBookingAdmin() {
     const [bookings, setBookings] = useState([]);
+    const [vehicles, setVehicles] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+    const [statusFilter, setStatusFilter] = useState("");
     const [selectedBooking, setSelectedBooking] = useState(null);
-    const [rejecting, setRejecting] = useState(false);
+    const [toast, setToast] = useState(null);
+    const [report, setReport] = useState(defaultReportRange);
+    const [downloading, setDownloading] = useState(false);
+
+    async function fetchBookings() {
+        try {
+            setLoading(true);
+            setError("");
+            setBookings(await getAdminBookings());
+        } catch (err) {
+            setError(err.message || "Gagal mengambil data booking.");
+        } finally {
+            setLoading(false);
+        }
+    }
 
     useEffect(() => {
-        async function fetchBookings() {
-            try {
-                setLoading(true);
-                setError("");
-
-                const data = await getAdminBookings();
-                console.log("Data Booking:", data);
-                setBookings(data);
-            } catch (err) {
-                setError(err.message || "Gagal mengambil data booking.");
-            } finally {
-                setLoading(false);
-            }
-        }
-
         fetchBookings();
+        getVehicles().then(setVehicles).catch(() => setVehicles([]));
     }, []);
 
-    async function handleRejectBooking() {
-        if (!selectedBooking) return;
+    const counts = useMemo(() => {
+        const result = { "": bookings.length };
+        bookings.forEach((booking) => {
+            result[booking.status] = (result[booking.status] || 0) + 1;
+        });
+        return result;
+    }, [bookings]);
 
-        const confirmed = window.confirm(
-            "Apakah kamu yakin ingin menolak pengajuan booking ini?"
-        );
+    const visibleBookings = statusFilter
+        ? bookings.filter((booking) => booking.status === statusFilter)
+        : bookings;
 
-        if (!confirmed) return;
+    async function handleUpdated(updatedBooking, message) {
+        setSelectedBooking(updatedBooking);
+        setToast({ message, type: "success" });
+        await fetchBookings();
+    }
+
+    async function handleDownloadReport(event) {
+        event.preventDefault();
 
         try {
-            setRejecting(true);
-            setError("");
-
-            const result = await rejectAdminBooking(selectedBooking.id);
-
-            setBookings((items) =>
-                items.map((item) =>
-                    item.id === selectedBooking.id ? result.data : item
-                )
-            );
-
-            setSelectedBooking(null);
-
-            alert("Pengajuan booking berhasil ditolak.");
+            setDownloading(true);
+            await downloadBookingReport(report);
         } catch (err) {
-            setError(err.message || "Gagal menolak booking.");
+            setToast({ message: err.message, type: "error" });
         } finally {
-            setRejecting(false);
+            setDownloading(false);
         }
     }
 
     return (
         <div className="page-content">
-            <div className="page-header">
-                <div>
-                    <span className="eyebrow">MANAJEMEN BOOKING</span>
-                    <h1 className="page-title">Manajemen Booking</h1>
-                    <p className="page-description">
-                        Kelola seluruh pengajuan peminjaman kendaraan.
-                    </p>
+            <Toast
+                message={toast?.message}
+                type={toast?.type}
+                onClose={() => setToast(null)}
+            />
+
+            <div className="content-card report-card">
+                <div className="content-card-header">
+                    <h3>Laporan Booking (PDF)</h3>
                 </div>
+
+                <form className="report-form" onSubmit={handleDownloadReport}>
+                    <label>
+                        Dari tanggal
+                        <input
+                            type="date"
+                            required
+                            value={report.start_date}
+                            onChange={(e) => setReport({ ...report, start_date: e.target.value })}
+                        />
+                    </label>
+                    <label>
+                        Sampai tanggal
+                        <input
+                            type="date"
+                            required
+                            min={report.start_date}
+                            value={report.end_date}
+                            onChange={(e) => setReport({ ...report, end_date: e.target.value })}
+                        />
+                    </label>
+                    <label>
+                        Kendaraan
+                        <select
+                            value={report.vehicle_id}
+                            onChange={(e) => setReport({ ...report, vehicle_id: e.target.value })}
+                        >
+                            <option value="">Semua kendaraan</option>
+                            {vehicles.map((vehicle) => (
+                                <option key={vehicle.id} value={vehicle.id}>
+                                    {vehicle.brand} ({vehicle.license_plate})
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                    <label>
+                        Status
+                        <select
+                            value={report.status}
+                            onChange={(e) => setReport({ ...report, status: e.target.value })}
+                        >
+                            {STATUS_FILTERS.map((item) => (
+                                <option key={item.value} value={item.value}>
+                                    {item.value ? item.label : "Semua status"}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                    <button type="submit" className="btn-primary" disabled={downloading}>
+                        {downloading ? "Menyiapkan..." : "⬇ Unduh Laporan"}
+                    </button>
+                </form>
             </div>
 
             <div className="content-card">
@@ -75,17 +160,29 @@ function ManajemenBookingAdmin() {
                     <h3>Daftar Pengajuan Booking</h3>
                 </div>
 
+                <div className="status-tabs">
+                    {STATUS_FILTERS.map((item) => (
+                        <button
+                            key={item.value}
+                            type="button"
+                            className={`status-tab ${statusFilter === item.value ? "active" : ""}`}
+                            onClick={() => setStatusFilter(item.value)}
+                        >
+                            {item.label}
+                            <span>{counts[item.value] || 0}</span>
+                        </button>
+                    ))}
+                </div>
+
                 {loading && <p>Memuat data booking...</p>}
 
-                {!loading && error && (
-                    <p className="error-message">{error}</p>
-                )}
+                {!loading && error && <p className="error-message">{error}</p>}
 
-                {!loading && !error && bookings.length === 0 && (
+                {!loading && !error && visibleBookings.length === 0 && (
                     <p>Belum ada pengajuan booking.</p>
                 )}
 
-                {!loading && !error && bookings.length > 0 && (
+                {!loading && !error && visibleBookings.length > 0 && (
                     <div className="table-container">
                         <table className="data-table">
                             <thead>
@@ -94,7 +191,7 @@ function ManajemenBookingAdmin() {
                                     <th>Kode Booking</th>
                                     <th>Nama Pemohon</th>
                                     <th>Kendaraan</th>
-                                    <th>Nomor Polisi</th>
+                                    <th>Jadwal</th>
                                     <th>Tujuan</th>
                                     <th>Status</th>
                                     <th>Aksi</th>
@@ -102,21 +199,27 @@ function ManajemenBookingAdmin() {
                             </thead>
 
                             <tbody>
-                                {bookings.map((booking, index) => (
+                                {visibleBookings.map((booking, index) => (
                                     <tr key={booking.id}>
                                         <td>{index + 1}</td>
                                         <td>{booking.booking_code}</td>
                                         <td>{booking.borrower?.full_name || "-"}</td>
-                                        <td>{booking.vehicle?.brand || "-"}</td>
-                                        <td>{booking.vehicle?.license_plate || "-"}</td>
                                         <td>
-                                            <span className={`booking-status status-${booking.status}`}>
-                                                {booking.status === "pending" && "Menunggu"}
-                                                {booking.status === "rejected" && "Ditolak"}
-                                                {booking.status === "completed" && "Selesai"}
-                                            </span>
+                                            {booking.vehicle?.brand || "-"}
+                                            <br />
+                                            <small>{booking.vehicle?.license_plate || ""}</small>
+                                        </td>
+                                        <td>
+                                            {formatDateTime(booking.start_datetime)}
+                                            <br />
+                                            <small>s.d. {formatDateTime(booking.end_datetime)}</small>
                                         </td>
                                         <td>{booking.destination}</td>
+                                        <td>
+                                            <span className={`booking-status status-${booking.status}`}>
+                                                {getAdminBookingStatusLabel(booking.status)}
+                                            </span>
+                                        </td>
                                         <td>
                                             <button
                                                 className="btn-edit"
@@ -134,66 +237,13 @@ function ManajemenBookingAdmin() {
             </div>
 
             {selectedBooking && (
-                <div className="modal-overlay">
-                    <div className="modal-content">
-                        <div className="modal-header">
-                            <h2>Detail Booking</h2>
-                            <button
-                                className="btn-close"
-                                onClick={() => setSelectedBooking(null)}
-                            >
-                                ×
-                            </button>
-                        </div>
-
-                        <div className="detail-booking-content">
-                            <h3>Informasi Booking</h3>
-                            <p><strong>Kode Booking:</strong> {selectedBooking.booking_code}</p>
-                            <p><strong>Status:</strong> {selectedBooking.status}</p>
-                            <p><strong>Tujuan:</strong> {selectedBooking.destination}</p>
-                            <p><strong>Keperluan:</strong> {selectedBooking.purpose}</p>
-
-                            <h3>Data Pemohon</h3>
-                            <p><strong>Nama:</strong> {selectedBooking.borrower?.full_name || "-"}</p>
-                            <p><strong>NIP:</strong> {selectedBooking.borrower?.employee_number || "-"}</p>
-                            <p><strong>Bagian:</strong> {selectedBooking.borrower?.department || "-"}</p>
-                            <p><strong>No. Telepon:</strong> {selectedBooking.borrower?.phone_number || "-"}</p>
-
-                            <h3>Data Kendaraan</h3>
-                            <p><strong>Merek:</strong> {selectedBooking.vehicle?.brand || "-"}</p>
-                            <p><strong>Nomor Polisi:</strong> {selectedBooking.vehicle?.license_plate || "-"}</p>
-
-                            <h3>Jadwal Peminjaman</h3>
-                            <p><strong>Jumlah Penumpang:</strong> {selectedBooking.passenger_count}</p>
-                            <p><strong>Nama Pengemudi:</strong> {selectedBooking.driver_name || "-"}</p>
-                            <p><strong>Mulai:</strong> {new Date(selectedBooking.start_datetime).toLocaleString("id-ID")}</p>
-                            <p><strong>Selesai:</strong> {new Date(selectedBooking.end_datetime).toLocaleString("id-ID")}</p>
-                        </div>
-                        <div className="modal-footer">
-                            {selectedBooking.status === "pending" && (
-                                <button
-                                    className="btn-delete"
-                                    onClick={handleRejectBooking}
-                                    disabled={rejecting}
-                                >
-                                    {rejecting ? "Memproses..." : "Tolak Booking"}
-                                </button>
-                            )}
-
-                            <button
-                                className="btn-cancel"
-                                onClick={() => {
-                                    setSelectedBooking(null);
-                                    setAdminNotes("");
-                                }}
-                            >
-                                Tutup
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                <BookingDetailModal
+                    key={`${selectedBooking.id}-${selectedBooking.status}`}
+                    booking={selectedBooking}
+                    onClose={() => setSelectedBooking(null)}
+                    onUpdated={handleUpdated}
+                />
             )}
-
         </div>
     );
 }

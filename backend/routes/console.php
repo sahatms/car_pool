@@ -11,3 +11,7 @@ Artisan::command('inspire', function () {
 Schedule::command('app:check-vehicle-tax-reminders')
     ->dailyAt('08:00')
     ->timezone('Asia/Makassar');
+
+Schedule::command('app:sync-vehicle-maintenance-status')
+    ->dailyAt('00:05')
+    ->timezone('Asia/Makassar');

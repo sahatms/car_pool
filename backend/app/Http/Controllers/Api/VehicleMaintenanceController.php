@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\VehicleMaintenance;
 use App\Models\Vehicle;
 use App\Models\Booking;
+use App\Services\BookingAvailabilityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
@@ -129,28 +130,7 @@ class VehicleMaintenanceController extends Controller
 
                 $maintenance = VehicleMaintenance::create($validated);
 
-                $hasActiveMaintenance = VehicleMaintenance::where(
-                    'vehicle_id',
-                    $vehicle->id
-                )
-                    ->whereIn('status', ['scheduled', 'in_progress'])
-                    ->exists();
-
-                $hasActiveBooking = Booking::where('vehicle_id', $vehicle->id)
-                    ->whereIn('status', ['pending', 'approved'])
-                    ->exists();
-
-                if ($hasActiveMaintenance) {
-                    $vehicleStatus = 'inactive';
-                } elseif ($hasActiveBooking) {
-                    $vehicleStatus = 'booked';
-                } else {
-                    $vehicleStatus = 'active';
-                }
-
-                $vehicle->update([
-                    'status' => $vehicleStatus,
-                ]);
+                $this->syncVehicleStatus($vehicle, false);
 
                 return $maintenance;
             });
@@ -224,6 +204,9 @@ class VehicleMaintenanceController extends Controller
                 ]),
             ],
             'description' => ['sometimes', 'nullable', 'string'],
+            // Aktifkan kembali kendaraan setelah maintenance selesai
+            // (hanya bila kendaraan sudah layak & tidak ada maintenance aktif lain).
+            'activate_vehicle' => ['sometimes', 'boolean'],
             'receipt' => [
                 'sometimes',
                 'nullable',
@@ -245,10 +228,14 @@ class VehicleMaintenanceController extends Controller
 
         unset($validated['receipt']);
 
+        $activateVehicle = (bool) ($validated['activate_vehicle'] ?? false);
+        unset($validated['activate_vehicle']);
+
         try {
             $updatedMaintenance = DB::transaction(function () use (
                 $maintenance,
-                $validated
+                $validated,
+                $activateVehicle
             ) {
                 $maintenance = VehicleMaintenance::whereKey($maintenance->id)
                     ->lockForUpdate()
@@ -308,28 +295,10 @@ class VehicleMaintenanceController extends Controller
                 $maintenance->update($validated);
 
                 foreach ($vehicles as $vehicle) {
-                    $hasActiveMaintenance = VehicleMaintenance::where(
-                        'vehicle_id',
-                        $vehicle->id
-                    )
-                        ->whereIn('status', ['scheduled', 'in_progress'])
-                        ->exists();
-
-                    $hasActiveBooking = Booking::where('vehicle_id', $vehicle->id)
-                        ->whereIn('status', ['pending', 'approved'])
-                        ->exists();
-
-                    if ($hasActiveMaintenance) {
-                        $vehicleStatus = 'inactive';
-                    } elseif ($hasActiveBooking) {
-                        $vehicleStatus = 'booked';
-                    } else {
-                        $vehicleStatus = 'active';
-                    }
-
-                    $vehicle->update([
-                        'status' => $vehicleStatus,
-                    ]);
+                    $this->syncVehicleStatus(
+                        $vehicle,
+                        $activateVehicle && $vehicle->id === $newVehicleId
+                    );
                 }
 
                 return $maintenance->fresh()->load('vehicle');
@@ -373,28 +342,7 @@ class VehicleMaintenanceController extends Controller
 
             $maintenance->delete();
 
-            $hasActiveMaintenance = VehicleMaintenance::where(
-                'vehicle_id',
-                $vehicle->id
-            )
-                ->whereIn('status', ['scheduled', 'in_progress'])
-                ->exists();
-
-            $hasActiveBooking = Booking::where('vehicle_id', $vehicle->id)
-                ->whereIn('status', ['pending', 'approved'])
-                ->exists();
-
-            if ($hasActiveMaintenance) {
-                $vehicleStatus = 'inactive';
-            } elseif ($hasActiveBooking) {
-                $vehicleStatus = 'booked';
-            } else {
-                $vehicleStatus = 'active';
-            }
-
-            $vehicle->update([
-                'status' => $vehicleStatus,
-            ]);
+            $this->syncVehicleStatus($vehicle, false);
         });
 
         if ($receiptPath !== null) {
@@ -404,5 +352,27 @@ class VehicleMaintenanceController extends Controller
         return response()->json([
             'message' => 'Data maintenance berhasil dihapus.',
         ]);
+    }
+
+    /**
+     * Aturan status kendaraan terkait maintenance:
+     * - Sedang maintenance (in_progress, atau scheduled yang sudah tiba
+     *   tanggalnya) -> inactive.
+     * - Tidak pernah diaktifkan otomatis. Kendaraan hanya kembali active
+     *   bila admin memintanya ($activate) dan tidak ada maintenance aktif.
+     */
+    private function syncVehicleStatus(Vehicle $vehicle, bool $activate): void
+    {
+        $availability = app(BookingAvailabilityService::class);
+
+        if ($availability->isUnderMaintenanceNow($vehicle)) {
+            $vehicle->update(['status' => Vehicle::STATUS_INACTIVE]);
+
+            return;
+        }
+
+        if ($activate) {
+            $vehicle->update(['status' => Vehicle::STATUS_ACTIVE]);
+        }
     }
 }

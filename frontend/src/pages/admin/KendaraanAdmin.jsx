@@ -91,11 +91,12 @@ function KendaraanAdmin() {
             setError("");
 
             if (editingVehicle) {
-                await updateVehicle(editingVehicle.id, formData);
+                const result = await updateVehicle(editingVehicle.id, formData);
 
+                // Pesan backend memuat peringatan bila masih ada booking mendatang.
                 setToast({
-                    message: "Kendaraan berhasil diperbarui!",
-                    type: "success",
+                    message: result.message || "Kendaraan berhasil diperbarui!",
+                    type: result.affected_bookings > 0 ? "error" : "success",
                 });
             } else {
                 await createVehicle(formData);
@@ -138,8 +139,7 @@ function KendaraanAdmin() {
     const getStatusLabel = (status) => {
         const labels = {
             active: "Tersedia",
-            booked: "Sedang Dipinjam",
-            inactive: "Tidak Aktif",
+            inactive: "Tidak Tersedia",
         };
 
         return labels[status] || status;
@@ -153,14 +153,6 @@ function KendaraanAdmin() {
                 onClose={() => setToast(null)}
             />
             <div className="page-header">
-                <div>
-                    <span className="eyebrow">MANAJEMEN KENDARAAN</span>
-                    <h1 className="page-title">Data Kendaraan</h1>
-                    <p className="page-description">
-                        Kelola seluruh data kendaraan operasional perusahaan.
-                    </p>
-                </div>
-
                 <button
                     className="btn-primary"
                     onClick={() => setShowForm(true)}
@@ -275,6 +267,24 @@ function KendaraanAdmin() {
                                 <option value="borrowed">Pinjam</option>
                             </select>
                         </div>
+
+                        {editingVehicle && (
+                            <div className="form-group">
+                                <label>Status Kendaraan</label>
+                                <select
+                                    value={formData.status}
+                                    onChange={(e) =>
+                                        setFormData({
+                                            ...formData,
+                                            status: e.target.value,
+                                        })
+                                    }
+                                >
+                                    <option value="active">Tersedia (active)</option>
+                                    <option value="inactive">Tidak Tersedia (inactive)</option>
+                                </select>
+                            </div>
+                        )}
 
                         <div className="vehicle-form-actions">
                             <button

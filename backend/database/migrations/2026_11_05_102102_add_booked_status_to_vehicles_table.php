@@ -7,6 +7,11 @@ return new class extends Migration
 {
     public function up(): void
     {
+        // ALTER ... MODIFY hanya didukung MySQL (dilewati saat test SQLite).
+        if (DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
         DB::statement("
             ALTER TABLE vehicles
             MODIFY status ENUM('active', 'booked', 'inactive')
@@ -24,6 +29,10 @@ return new class extends Migration
             throw new RuntimeException(
                 'Tidak dapat menghapus status booked karena masih ada kendaraan yang sedang booked.'
             );
+        }
+
+        if (DB::getDriverName() !== 'mysql') {
+            return;
         }
 
         DB::statement("

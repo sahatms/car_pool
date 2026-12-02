@@ -23,13 +23,18 @@ class VehicleReturnController extends Controller
             'odometer_end' => ['required', 'integer', 'min:0'],
             'vehicle_condition' => ['required', 'string'],
             'return_notes' => ['nullable', 'string'],
+            // Centang bila kendaraan tidak layak pakai -> kendaraan inactive.
+            'mark_vehicle_inactive' => ['sometimes', 'boolean'],
         ]);
+
+        $markInactive = (bool) ($validated['mark_vehicle_inactive'] ?? false);
 
         $vehicleReturn = DB::transaction(function () use (
             $validated,
             $id,
             $request,
-            $odometerService
+            $odometerService,
+            $markInactive
         ) {
 
             $usage = VehicleUsage::whereKey($id)
@@ -40,10 +45,10 @@ class VehicleReturnController extends Controller
                 ->lockForUpdate()
                 ->firstOrFail();
 
-            if ($booking->status !== 'pending') {
+            if ($booking->status !== Booking::STATUS_APPROVED) {
                 throw ValidationException::withMessages([
                     'booking' => [
-                        'Pengembalian hanya dapat dicatat untuk booking yang masih pending.',
+                        'Pengembalian hanya dapat dicatat untuk booking yang sudah disetujui dan sedang digunakan.',
                     ],
                 ]);
             }
@@ -110,42 +115,25 @@ class VehicleReturnController extends Controller
 
             // Otomatis menyelesaikan booking setelah kendaraan dikembalikan.
             $booking->update([
-                'status' => 'completed',
+                'status' => Booking::STATUS_COMPLETED,
             ]);
 
-            $maintenanceInProgress = $vehicle->maintenances()
-                ->whereIn('status', ['scheduled', 'in_progress'])
-                ->exists();
-
-            $otherActiveBooking = Booking::where('vehicle_id', $vehicle->id)
-                ->whereIn('status', ['pending', 'approved'])
-                ->exists();
-
-            $vehicleCondition = mb_strtolower(
-                trim($validated['vehicle_condition'])
-            );
-
-            if (
-                $maintenanceInProgress ||
-                $vehicleCondition !== 'baik'
-            ) {
-                $vehicleStatus = 'inactive';
-            } elseif ($otherActiveBooking) {
-                $vehicleStatus = 'booked';
-            } else {
-                $vehicleStatus = 'active';
+            // Status kendaraan TIDAK berubah otomatis karena pengembalian.
+            // Hanya jika admin menandai kendaraan tidak layak pakai.
+            if ($markInactive) {
+                $vehicle->update([
+                    'status' => \App\Models\Vehicle::STATUS_INACTIVE,
+                ]);
             }
-
-            $vehicle->update([
-                'status' => $vehicleStatus,
-            ]);
 
             return $vehicleReturn;
         });
 
         return response()->json([
-            'message' => 'Data pengembalian kendaraan berhasil dicatat dan booking telah diselesaikan.',
-            'data' => $vehicleReturn->load('vehicleUsage.booking'),
+            'message' => $markInactive
+                ? 'Pengembalian dicatat, booking selesai, dan kendaraan ditandai tidak aktif. Tindak lanjuti melalui menu Maintenance.'
+                : 'Data pengembalian kendaraan berhasil dicatat dan booking telah diselesaikan.',
+            'data' => $vehicleReturn->load('vehicleUsage.booking.vehicle'),
         ], 201);
     }
 }

@@ -4,7 +4,12 @@ export default function UserLayout({ page, setPage, children }) {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand"><span className="brand-mark">C</span><span>car<span className="brand-light">pool</span></span></div>
+        <div className="brand user-brand">
+          <img src="/logoPdam.png" alt="Car Pool Logo" />
+          <span>
+            car<span className="brand-light">pool</span>
+          </span>
+        </div>
         <p className="nav-caption">MENU UTAMA</p>
         <button className={`nav-link ${page === "dashboard" ? "active" : ""}`} onClick={() => setPage("dashboard")}><span>▦</span> Dashboard</button>
         <button className={`nav-link ${page === "history" ? "active" : ""}`} onClick={() => setPage("history")}><span>◷</span> Riwayat Booking</button>

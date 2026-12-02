@@ -8,14 +8,14 @@ export default function DashboardUser({
               <div>
                 <span className="eyebrow">LAYANAN PEMINJAMAN KENDARAAN</span>
                 <h1>Temukan kendaraan<br />untuk kebutuhanmu.</h1>
-                <p>Pilih kendaraan yang tersedia, isi formulir peminjaman, lalu unduh dokumen untuk proses tanda tangan.</p>
+                <p>Pilih kendaraan, cek jadwal kosong di kalender, isi formulir peminjaman, lalu unduh dokumen Model C untuk proses tanda tangan.</p>
                 <button className="primary-button" onClick={() => document.getElementById("vehicle-list")?.scrollIntoView({ behavior: "smooth" })}>Lihat Kendaraan <span>→</span></button>
               </div>
               <div className="welcome-art"><div className="art-circle"></div><div className="art-car">🚙</div><div className="art-tag">Mudah · Praktis · Terdata</div></div>
             </div>
 
             <div className="section-heading">
-              <div><span className="eyebrow">PILIH SESUAI KEBUTUHAN</span><h2>Kendaraan tersedia</h2><p>Berikut kendaraan yang dapat diajukan untuk peminjaman.</p></div>
+              <div><span className="eyebrow">PILIH SESUAI KEBUTUHAN</span><h2>Kendaraan tersedia</h2><p>Ketersediaan per tanggal dan jam dapat dilihat pada kalender setelah memilih kendaraan.</p></div>
               <div className="available-count"><strong>{availableCount}</strong><span>Kendaraan<br />tersedia</span></div>
             </div>
 
@@ -114,7 +114,7 @@ export default function DashboardUser({
                           }}
                         >
                           {isSelectable
-                            ? "Pilih Kendaraan →"
+                            ? "Lihat Jadwal & Booking →"
                             : "Tidak Tersedia"}
                         </button>
                       </div>
