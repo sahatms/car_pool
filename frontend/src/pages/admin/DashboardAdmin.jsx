@@ -1,33 +1,43 @@
-
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getVehicles, getAdminBookings, getAdminTaxRecords } from "../../services/api";
 import BookingDetailModal from "../../components/booking/BookingDetailModal";
 import Toast from "../../components/common/Toast";
-import { getAdminBookingStatusLabel } from "../../utils/bookingStatus";
+import Icon from "../../components/common/Icon";
+import {
+    ActionButton,
+    Button,
+    Card,
+    EmptyState,
+    ErrorState,
+    LoadingState,
+    PageHeader,
+    StatusBadge,
+    TableWrap,
+} from "../../components/common/ui";
+import { formatDateTime, getAdminBookingStatusLabel } from "../../utils/bookingStatus";
+import {
+    BOOKING_STATUS_TONES,
+    TAX_TYPE_LABELS,
+    formatDate,
+    getTaxReminderTone,
+} from "../../utils/format";
 
-function formatDate(date) {
-    if (!date) return "-";
-
-    return new Date(date).toLocaleDateString("id-ID", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-    });
+function StatCard({ icon, tone, label, value, onClick }) {
+    return (
+        <button type="button" className="ui-stat" onClick={onClick} title={`Buka ${label}`}>
+            <span className={`ui-stat-icon is-${tone}`}>
+                <Icon name={icon} size={22} />
+            </span>
+            <span className="ui-stat-body">
+                <span className="ui-stat-label">{label}</span>
+                <span className="ui-stat-value">{value}</span>
+            </span>
+            <Icon name="chevronRight" size={16} className="ui-stat-arrow" />
+        </button>
+    );
 }
 
-function formatDateTime(date) {
-    if (!date) return "-";
-
-    return new Date(date).toLocaleString("id-ID", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-    });
-}
-
-export default function DashboardAdmin() {
+export default function DashboardAdmin({ onNavigate = () => {} }) {
     const [vehicles, setVehicles] = useState([]);
     const [bookings, setBookings] = useState([]);
     const [taxRecords, setTaxRecords] = useState([]);
@@ -35,38 +45,34 @@ export default function DashboardAdmin() {
     const [error, setError] = useState("");
     const [selectedBooking, setSelectedBooking] = useState(null);
     const [toast, setToast] = useState(null);
-    const [reloadKey, setReloadKey] = useState(0);
+
+    const fetchDashboardData = useCallback(async () => {
+        try {
+            setLoading(true);
+            setError("");
+
+            const [vehicleData, bookingData, taxData] = await Promise.all([
+                getVehicles(),
+                getAdminBookings(),
+                getAdminTaxRecords(),
+            ]);
+
+            setVehicles(vehicleData);
+            setBookings(bookingData);
+            setTaxRecords(taxData);
+        } catch (err) {
+            setError(err.message || "Gagal mengambil data Dashboard.");
+        } finally {
+            setLoading(false);
+        }
+    }, []);
 
     useEffect(() => {
-        async function fetchDashboardData() {
-            try {
-                setLoading(true);
-                setError("");
-
-                const [vehicleData, bookingData, taxData] = await Promise.all([
-                    getVehicles(),
-                    getAdminBookings(),
-                    getAdminTaxRecords(),
-                ]);
-
-                setVehicles(vehicleData);
-                setBookings(bookingData);
-                setTaxRecords(taxData);
-            } catch (err) {
-                setError(err.message || "Gagal mengambil data Dashboard.");
-            } finally {
-                setLoading(false);
-            }
-        }
-
         fetchDashboardData();
-    }, [reloadKey]);
+    }, [fetchDashboardData]);
 
-    const totalVehicles = vehicles.length;
-
-    const availableVehicles = vehicles.filter(
-        (vehicle) => vehicle.status === "active"
-    ).length;
+    const countVehicles = (status) => vehicles.filter((vehicle) => vehicle.status === status).length;
+    const countBookings = (status) => bookings.filter((booking) => booking.status === status).length;
 
     // Kendaraan sedang dipakai = booking approved yang sudah dicatat
     // penggunaannya tetapi belum dikembalikan (bukan status kendaraan).
@@ -76,289 +82,205 @@ export default function DashboardAdmin() {
         return booking.status === "approved" && usage && !vehicleReturn;
     }).length;
 
-    const inactiveVehicles = vehicles.filter(
-        (vehicle) => vehicle.status === "inactive"
-    ).length;
+    const pendingList = bookings.filter((booking) => booking.status === "pending");
 
-    const pendingList = bookings.filter(
-        (booking) => booking.status === "pending"
-    );
-    const pendingBookings = pendingList.length;
+    const unpaidTaxes = taxRecords
+        .filter((record) => !record.paid_date)
+        .sort((a, b) => new Date(a.due_date) - new Date(b.due_date));
 
-    const approvedBookings = bookings.filter(
-        (booking) => booking.status === "approved"
-    ).length;
+    const recentBookings = bookings.slice(0, 6);
 
-    const unpaidTaxes = taxRecords.filter(
-        (record) => record.paid_date === null
-    );
+    const today = new Date().toLocaleDateString("id-ID", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+    });
 
-    const recentBookings = bookings.slice(0, 5);
+    const stats = [
+        { icon: "car", tone: "info", label: "Total Kendaraan", value: vehicles.length, page: "vehicles" },
+        { icon: "check", tone: "success", label: "Kendaraan Tersedia", value: countVehicles("active"), page: "vehicles" },
+        { icon: "alert", tone: "danger", label: "Kendaraan Tidak Aktif", value: countVehicles("inactive"), page: "vehicles" },
+        { icon: "key", tone: "warning", label: "Sedang Digunakan", value: inUseBookings, page: "usage" },
+        { icon: "clock", tone: "warning", label: "Menunggu Persetujuan", value: pendingList.length, page: "bookings" },
+        { icon: "check", tone: "info", label: "Booking Sudah di-ACC", value: countBookings("approved"), page: "bookings" },
+        { icon: "clipboard", tone: "neutral", label: "Total Booking", value: bookings.length, page: "bookings" },
+        { icon: "file", tone: "danger", label: "Pajak/KIR Belum Dibayar", value: unpaidTaxes.length, page: "tax" },
+    ];
 
     return (
-        <div className="dashboard-admin">
-            <div className="dashboard-welcome">
-                <div className="dashboard-date">
-                    {new Date().toLocaleDateString("id-ID", {
-                        weekday: "long",
-                        day: "numeric",
-                        month: "long",
-                        year: "numeric",
-                    })}
-                </div>
-            </div>
+        <div className="ui-page">
+            <Toast message={toast?.message} type={toast?.type} onClose={() => setToast(null)} />
 
-            {error && (
-                <div className="dashboard-error">
-                    {error}
-                </div>
-            )}
+            <PageHeader
+                title="Dashboard"
+                description={today}
+                actions={
+                    <Button variant="secondary" icon="refresh" onClick={fetchDashboardData} disabled={loading}>
+                        Muat ulang
+                    </Button>
+                }
+            />
 
-            {loading ? (
-                <div className="dashboard-loading">
-                    Memuat data Dashboard...
-                </div>
+            {loading && bookings.length === 0 ? (
+                <Card>
+                    <LoadingState text="Memuat data dashboard..." />
+                </Card>
+            ) : error ? (
+                <Card>
+                    <ErrorState message={error} onRetry={fetchDashboardData} />
+                </Card>
             ) : (
                 <>
-                    <div className="dashboard-stat-grid">
-                        <div className="dashboard-stat-card">
-                            <div className="stat-icon blue">🚘</div>
-                            <div>
-                                <span>Total Kendaraan</span>
-                                <h2>{totalVehicles}</h2>
-                            </div>
-                        </div>
-
-                        <div className="dashboard-stat-card">
-                            <div className="stat-icon green">✓</div>
-                            <div>
-                                <span>Kendaraan Tersedia</span>
-                                <h2>{availableVehicles}</h2>
-                            </div>
-                        </div>
-
-                        <div className="dashboard-stat-card">
-                            <div className="stat-icon orange">🔑</div>
-                            <div>
-                                <span>Sedang Digunakan</span>
-                                <h2>{inUseBookings}</h2>
-                            </div>
-                        </div>
-
-                        <div className="dashboard-stat-card">
-                            <div className="stat-icon red">!</div>
-                            <div>
-                                <span>Kendaraan Tidak Aktif</span>
-                                <h2>{inactiveVehicles}</h2>
-                            </div>
-                        </div>
+                    <div className="ui-stat-grid">
+                        {stats.map((stat) => (
+                            <StatCard key={stat.label} {...stat} onClick={() => onNavigate(stat.page)} />
+                        ))}
                     </div>
 
-                    <div className="dashboard-stat-grid dashboard-secondary-stats">
-                        <div className="dashboard-stat-card">
-                            <div className="stat-icon purple">📋</div>
-                            <div>
-                                <span>Total Booking</span>
-                                <h2>{bookings.length}</h2>
-                            </div>
-                        </div>
+                    <div className="ui-dashboard-grid">
+                        <Card
+                            flush
+                            title="Menunggu Persetujuan"
+                            subtitle="Pengajuan terbaru yang perlu ditinjau admin."
+                            actions={
+                                <button type="button" className="ui-link-btn" onClick={() => onNavigate("bookings")}>
+                                    Lihat semua
+                                </button>
+                            }
+                        >
+                            {pendingList.length === 0 ? (
+                                <EmptyState icon="check" title="Semua pengajuan sudah ditinjau" />
+                            ) : (
+                                <TableWrap>
+                                    <table className="ui-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Pemohon</th>
+                                                <th>Kendaraan</th>
+                                                <th>Jadwal</th>
+                                                <th className="col-actions">Aksi</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {pendingList.slice(0, 5).map((booking) => (
+                                                <tr key={booking.id}>
+                                                    <td>
+                                                        <span className="ui-cell-main">{booking.borrower?.full_name || "-"}</span>
+                                                        <span className="ui-cell-sub ui-code">{booking.booking_code}</span>
+                                                    </td>
+                                                    <td>
+                                                        <span className="ui-cell-main">{booking.vehicle?.brand || "-"}</span>
+                                                        <span className="ui-cell-sub">{booking.vehicle?.license_plate || ""}</span>
+                                                    </td>
+                                                    <td className="col-nowrap">{formatDateTime(booking.start_datetime)}</td>
+                                                    <td className="col-actions">
+                                                        <ActionButton
+                                                            variant="primary"
+                                                            icon="check"
+                                                            onClick={() => setSelectedBooking(booking)}
+                                                        >
+                                                            Tinjau
+                                                        </ActionButton>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </TableWrap>
+                            )}
+                        </Card>
 
-                        <div className="dashboard-stat-card">
-                            <div className="stat-icon orange">⏳</div>
-                            <div>
-                                <span>Menunggu Persetujuan</span>
-                                <h2>{pendingBookings}</h2>
-                            </div>
-                        </div>
-
-                        <div className="dashboard-stat-card">
-                            <div className="stat-icon green">✔</div>
-                            <div>
-                                <span>Booking Sudah di-ACC</span>
-                                <h2>{approvedBookings}</h2>
-                            </div>
-                        </div>
-
-                        <div className="dashboard-stat-card">
-                            <div className="stat-icon red">📄</div>
-                            <div>
-                                <span>Pajak Belum Dibayar</span>
-                                <h2>{unpaidTaxes.length}</h2>
-                            </div>
-                        </div>
+                        <Card
+                            flush
+                            title="Pengingat Pajak & KIR"
+                            subtitle="Belum dibayar, diurutkan dari jatuh tempo terdekat."
+                            actions={
+                                <button type="button" className="ui-link-btn" onClick={() => onNavigate("tax")}>
+                                    Kelola
+                                </button>
+                            }
+                        >
+                            {unpaidTaxes.length === 0 ? (
+                                <EmptyState icon="check" title="Tidak ada tagihan tertunda" />
+                            ) : (
+                                <ul className="ui-list">
+                                    {unpaidTaxes.slice(0, 5).map((record) => (
+                                        <li key={record.id}>
+                                            <div>
+                                                <span className="ui-cell-main">
+                                                    {record.vehicle?.brand || "-"} · {record.vehicle?.license_plate || ""}
+                                                </span>
+                                                <span className="ui-cell-sub">
+                                                    {TAX_TYPE_LABELS[record.tax_type] || record.tax_type} · jatuh tempo{" "}
+                                                    {formatDate(record.due_date)}
+                                                </span>
+                                            </div>
+                                            <StatusBadge tone={getTaxReminderTone(record)}>
+                                                {record.reminder_status || "-"}
+                                            </StatusBadge>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </Card>
                     </div>
 
-                    {pendingList.length > 0 && (
-                        <div className="dashboard-panel">
-                            <div className="dashboard-panel-heading">
-                                <div>
-                                    <h3>Menunggu Persetujuan</h3>
-                                    <p>Pengajuan yang perlu ditinjau admin.</p>
-                                </div>
-                            </div>
-
-                            <div className="dashboard-table-wrapper">
-                                <table className="dashboard-table">
+                    <Card
+                        flush
+                        title="Booking Terbaru"
+                        subtitle="Enam pengajuan booking terakhir."
+                        actions={
+                            <button type="button" className="ui-link-btn" onClick={() => onNavigate("bookings")}>
+                                Buka Manajemen Booking
+                            </button>
+                        }
+                    >
+                        {recentBookings.length === 0 ? (
+                            <EmptyState icon="clipboard" title="Belum ada data booking" />
+                        ) : (
+                            <TableWrap>
+                                <table className="ui-table">
                                     <thead>
                                         <tr>
                                             <th>Kode Booking</th>
-                                            <th>Peminjam</th>
+                                            <th>Pemohon</th>
                                             <th>Kendaraan</th>
-                                            <th>Jadwal</th>
-                                            <th>Aksi</th>
+                                            <th>Diajukan</th>
+                                            <th>Status</th>
+                                            <th className="col-actions">Aksi</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {pendingList.slice(0, 5).map((booking) => (
+                                        {recentBookings.map((booking) => (
                                             <tr key={booking.id}>
-                                                <td>{booking.booking_code}</td>
+                                                <td className="col-nowrap"><span className="ui-code">{booking.booking_code}</span></td>
                                                 <td>{booking.borrower?.full_name || "-"}</td>
                                                 <td>
-                                                    {booking.vehicle?.brand || "-"}
-                                                    <small>{booking.vehicle?.license_plate || ""}</small>
+                                                    <span className="ui-cell-main">{booking.vehicle?.brand || "-"}</span>
+                                                    <span className="ui-cell-sub">{booking.vehicle?.license_plate || ""}</span>
                                                 </td>
-                                                <td>{formatDateTime(booking.start_datetime)}</td>
+                                                <td className="col-nowrap">{formatDateTime(booking.created_at)}</td>
                                                 <td>
-                                                    <button
-                                                        type="button"
-                                                        className="btn-booking-detail"
-                                                        onClick={() => setSelectedBooking(booking)}
-                                                    >
-                                                        Tinjau
-                                                    </button>
+                                                    <StatusBadge tone={BOOKING_STATUS_TONES[booking.status]}>
+                                                        {getAdminBookingStatusLabel(booking.status)}
+                                                    </StatusBadge>
+                                                </td>
+                                                <td className="col-actions">
+                                                    <ActionButton variant="detail" onClick={() => setSelectedBooking(booking)}>
+                                                        Detail
+                                                    </ActionButton>
                                                 </td>
                                             </tr>
                                         ))}
                                     </tbody>
                                 </table>
-                            </div>
-                        </div>
-                    )}
-
-                    <div className="dashboard-panel">
-                        <div className="dashboard-panel-heading">
-                            <div>
-                                <h3>Booking Terbaru</h3>
-                                <p>Lima pengajuan booking terakhir.</p>
-                            </div>
-                        </div>
-
-                        <div className="dashboard-table-wrapper">
-                            <table className="dashboard-table">
-                                <thead>
-                                    <tr>
-                                        <th>Kode Booking</th>
-                                        <th>Peminjam</th>
-                                        <th>Kendaraan</th>
-                                        <th>Tanggal Pengajuan</th>
-                                        <th>Status</th>
-                                        <th>Aksi</th>
-                                    </tr>
-                                </thead>
-
-                                <tbody>
-                                    {recentBookings.length === 0 ? (
-                                        <tr>
-                                            <td colSpan="6" className="dashboard-empty">
-                                                Belum ada data booking.
-                                            </td>
-                                        </tr>
-                                    ) : (
-                                        recentBookings.map((booking) => (
-                                            <tr key={booking.id}>
-                                                <td>{booking.booking_code || "-"}</td>
-
-                                                <td>
-                                                    {booking.borrower?.full_name || "-"}
-                                                </td>
-
-                                                <td>
-                                                    {booking.vehicle?.brand || "-"}
-                                                    <small>
-                                                        {booking.vehicle?.license_plate || ""}
-                                                    </small>
-                                                </td>
-
-                                                <td>{formatDateTime(booking.created_at)}</td>
-
-                                                <td>
-                                                    <span className={`booking-status status-${booking.status}`}>
-                                                        {getAdminBookingStatusLabel(booking.status)}
-                                                    </span>
-                                                </td>
-
-                                                <td>
-                                                    <button
-                                                        type="button"
-                                                        className="btn-booking-detail"
-                                                        onClick={() => setSelectedBooking(booking)}
-                                                    >
-                                                        Detail
-                                                    </button>
-                                                </td>
-                                            </tr>
-                                        ))
-                                    )}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-
-                    <div className="dashboard-panel">
-                        <div className="dashboard-panel-heading">
-                            <div>
-                                <h3>Pengingat Pajak Kendaraan</h3>
-                                <p>Catatan pajak yang belum memiliki tanggal pembayaran.</p>
-                            </div>
-                        </div>
-
-                        <div className="dashboard-table-wrapper">
-                            <table className="dashboard-table">
-                                <thead>
-                                    <tr>
-                                        <th>Kendaraan</th>
-                                        <th>Nomor Polisi</th>
-                                        <th>Jenis Pajak</th>
-                                        <th>Jatuh Tempo</th>
-                                        <th>Pengingat</th>
-                                    </tr>
-                                </thead>
-
-                                <tbody>
-                                    {unpaidTaxes.length === 0 ? (
-                                        <tr>
-                                            <td colSpan="5" className="dashboard-empty">
-                                                Tidak ada catatan pajak yang belum dibayar.
-                                            </td>
-                                        </tr>
-                                    ) : (
-                                        unpaidTaxes.map((record) => (
-                                            <tr key={record.id}>
-                                                <td>{record.vehicle?.brand || "-"}</td>
-                                                <td>{record.vehicle?.license_plate || "-"}</td>
-                                                <td>{record.tax_type}</td>
-                                                <td>{formatDate(record.due_date)}</td>
-                                                <td>
-                                                    <span
-                                                        className={`tax-reminder ${record.days_remaining < 0
-                                                            ? "overdue"
-                                                            : record.days_remaining <= 30
-                                                                ? "warning"
-                                                                : "normal"
-                                                            }`}
-                                                    >
-                                                        {record.reminder_status}
-                                                    </span>
-                                                </td>
-                                            </tr>
-                                        ))
-                                    )}
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
+                            </TableWrap>
+                        )}
+                    </Card>
                 </>
             )}
+
             {selectedBooking && (
                 <BookingDetailModal
                     key={`${selectedBooking.id}-${selectedBooking.status}`}
@@ -367,17 +289,10 @@ export default function DashboardAdmin() {
                     onUpdated={(updated, message) => {
                         setSelectedBooking(updated);
                         setToast({ message, type: "success" });
-                        setReloadKey((key) => key + 1);
+                        fetchDashboardData();
                     }}
                 />
             )}
-
-            <Toast
-                message={toast?.message}
-                type={toast?.type}
-                onClose={() => setToast(null)}
-            />
         </div>
     );
 }
-

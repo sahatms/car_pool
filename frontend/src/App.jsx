@@ -26,6 +26,12 @@ import {
 import { saveBookingReference } from "./utils/bookingHistory";
 import { checkLatestAvailability } from "./utils/availability";
 
+function viewFromPath(pathname) {
+  if (pathname.startsWith("/admin/login")) return "login";
+  if (pathname.startsWith("/admin")) return "admin";
+  return "user";
+}
+
 const EMPTY_BOOKING = {
   full_name: "",
   employee_number: "",
@@ -42,11 +48,8 @@ const EMPTY_BOOKING = {
 export default function App() {
   const { user, loading: authLoading, logout } = useAuth();
 
-  const [view, setView] = useState(
-    window.location.pathname.startsWith("/admin")
-      ? "login"
-      : "user"
-  );
+  // Tampilan ditentukan oleh URL: "/" (user), "/admin/login", "/admin".
+  const [view, setView] = useState(() => viewFromPath(window.location.pathname));
 
   const [page, setPage] = useState("dashboard");
   const [selectedVehicle, setSelectedVehicle] = useState(null);
@@ -62,18 +65,39 @@ export default function App() {
   const [loadingVehicles, setLoadingVehicles] = useState(true);
   const [vehicleError, setVehicleError] = useState("");
 
-  // Mengatur tampilan berdasarkan status login Admin
+  // Pindah halaman dengan memperbarui URL (tanpa library router).
+  const navigateTo = useCallback((path, { replace = false } = {}) => {
+    if (window.location.pathname !== path) {
+      window.history[replace ? "replaceState" : "pushState"]({}, "", path);
+    }
+
+    setView(viewFromPath(path));
+  }, []);
+
+  // Tombol back/forward browser.
+  useEffect(() => {
+    function handlePopState() {
+      setView(viewFromPath(window.location.pathname));
+    }
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  // Penjaga akses berdasarkan token admin (diperiksa AuthContext ke backend).
   useEffect(() => {
     if (authLoading) return;
 
-    if (user && view === "login") {
-      setView("admin");
+    // /admin tanpa login -> wajib lewat halaman login.
+    if (!user && view === "admin") {
+      navigateTo("/admin/login", { replace: true });
     }
 
-    if (!user && view === "admin") {
-      setView("login");
+    // Sudah login lalu membuka /admin/login -> langsung ke dashboard admin.
+    if (user && view === "login") {
+      navigateTo("/admin", { replace: true });
     }
-  }, [user, authLoading, view]);
+  }, [user, authLoading, view, navigateTo]);
 
   // Mengambil data kendaraan
   useEffect(() => {
@@ -230,15 +254,21 @@ export default function App() {
     setPage("dashboard");
   }
 
+  // Logout admin (dari panel admin maupun menu profil) -> kembali ke Dashboard User.
   async function handleLogout() {
     try {
       await logout();
     } catch (error) {
       console.error("Logout gagal:", error);
     } finally {
-      setView("login");
       setPage("dashboard");
+      navigateTo("/");
     }
+  }
+
+  function openAdmin() {
+    setPage("dashboard");
+    navigateTo("/admin");
   }
 
   // Menunggu pemeriksaan token Admin
@@ -254,7 +284,11 @@ export default function App() {
   if (view === "login" && !user) {
     return (
       <Login
-        onLoginSuccess={() => setView("admin")}
+        onLoginSuccess={openAdmin}
+        onBack={() => {
+          setPage("dashboard");
+          navigateTo("/");
+        }}
       />
     );
   }
@@ -267,7 +301,7 @@ export default function App() {
         setPage={setPage}
         onLogout={handleLogout}
       >
-        {page === "dashboard" && <DashboardAdmin />}
+        {page === "dashboard" && <DashboardAdmin onNavigate={setPage} />}
 
         {page === "vehicles" && <KendaraanAdmin />}
 
@@ -284,7 +318,14 @@ export default function App() {
 
   // Halaman User
   return (
-    <UserLayout page={page} setPage={setPage}>
+    <UserLayout
+      page={page}
+      setPage={setPage}
+      admin={user}
+      onLoginAdmin={() => navigateTo("/admin/login")}
+      onOpenAdmin={openAdmin}
+      onLogoutAdmin={handleLogout}
+    >
       {page === "dashboard" && (
         <DashboardUser
           filteredVehicles={filteredVehicles}

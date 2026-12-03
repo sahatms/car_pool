@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-    downloadBookingReport,
-    getAdminBookings,
-    getVehicles,
-} from "../../services/api";
+import { downloadBookingReport, getAdminBookings, getVehicles } from "../../services/api";
 import BookingDetailModal from "../../components/booking/BookingDetailModal";
 import Toast from "../../components/common/Toast";
 import {
-    formatDateTime,
-    getAdminBookingStatusLabel,
-} from "../../utils/bookingStatus";
+    ActionButton,
+    Button,
+    Card,
+    EmptyState,
+    ErrorState,
+    Field,
+    LoadingState,
+    PageHeader,
+    StatusBadge,
+    TableWrap,
+} from "../../components/common/ui";
+import { formatDateTime, getAdminBookingStatusLabel } from "../../utils/bookingStatus";
+import { BOOKING_STATUS_TONES } from "../../utils/format";
 import { toDateKey } from "../../utils/schedule";
 
 const STATUS_FILTERS = [
@@ -89,83 +95,36 @@ function ManajemenBookingAdmin() {
         }
     }
 
+    const updateReport = (name) => (event) => setReport({ ...report, [name]: event.target.value });
+
     return (
-        <div className="page-content">
-            <Toast
-                message={toast?.message}
-                type={toast?.type}
-                onClose={() => setToast(null)}
+        <div className="ui-page">
+            <Toast message={toast?.message} type={toast?.type} onClose={() => setToast(null)} />
+
+            <PageHeader
+                title="Manajemen Booking"
+                description="Tinjau pengajuan, setujui setelah dokumen Model C diterima, atau batalkan bila ada kesalahan. Booking tidak dihapus agar riwayat tetap tersimpan."
             />
 
-            <div className="content-card report-card">
-                <div className="content-card-header">
-                    <h3>Laporan Booking (PDF)</h3>
+            <Card flush>
+                <div className="ui-card-header">
+                    <div>
+                        <h2>Daftar Pengajuan Booking</h2>
+                        <p>{loading ? "Memuat..." : `${visibleBookings.length} dari ${bookings.length} booking`}</p>
+                    </div>
+                    <Button variant="secondary" icon="refresh" onClick={fetchBookings} disabled={loading}>
+                        Muat ulang
+                    </Button>
                 </div>
 
-                <form className="report-form" onSubmit={handleDownloadReport}>
-                    <label>
-                        Dari tanggal
-                        <input
-                            type="date"
-                            required
-                            value={report.start_date}
-                            onChange={(e) => setReport({ ...report, start_date: e.target.value })}
-                        />
-                    </label>
-                    <label>
-                        Sampai tanggal
-                        <input
-                            type="date"
-                            required
-                            min={report.start_date}
-                            value={report.end_date}
-                            onChange={(e) => setReport({ ...report, end_date: e.target.value })}
-                        />
-                    </label>
-                    <label>
-                        Kendaraan
-                        <select
-                            value={report.vehicle_id}
-                            onChange={(e) => setReport({ ...report, vehicle_id: e.target.value })}
-                        >
-                            <option value="">Semua kendaraan</option>
-                            {vehicles.map((vehicle) => (
-                                <option key={vehicle.id} value={vehicle.id}>
-                                    {vehicle.brand} ({vehicle.license_plate})
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-                    <label>
-                        Status
-                        <select
-                            value={report.status}
-                            onChange={(e) => setReport({ ...report, status: e.target.value })}
-                        >
-                            {STATUS_FILTERS.map((item) => (
-                                <option key={item.value} value={item.value}>
-                                    {item.value ? item.label : "Semua status"}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-                    <button type="submit" className="btn-primary" disabled={downloading}>
-                        {downloading ? "Menyiapkan..." : "⬇ Unduh Laporan"}
-                    </button>
-                </form>
-            </div>
-
-            <div className="content-card">
-                <div className="content-card-header">
-                    <h3>Daftar Pengajuan Booking</h3>
-                </div>
-
-                <div className="status-tabs">
+                <div className="ui-tabs" role="tablist">
                     {STATUS_FILTERS.map((item) => (
                         <button
                             key={item.value}
                             type="button"
-                            className={`status-tab ${statusFilter === item.value ? "active" : ""}`}
+                            role="tab"
+                            aria-selected={statusFilter === item.value}
+                            className={`ui-tab ${statusFilter === item.value ? "active" : ""}`}
                             onClick={() => setStatusFilter(item.value)}
                         >
                             {item.label}
@@ -174,67 +133,110 @@ function ManajemenBookingAdmin() {
                     ))}
                 </div>
 
-                {loading && <p>Memuat data booking...</p>}
-
-                {!loading && error && <p className="error-message">{error}</p>}
-
-                {!loading && !error && visibleBookings.length === 0 && (
-                    <p>Belum ada pengajuan booking.</p>
-                )}
-
-                {!loading && !error && visibleBookings.length > 0 && (
-                    <div className="table-container">
-                        <table className="data-table">
+                {loading ? (
+                    <LoadingState text="Memuat data booking..." />
+                ) : error ? (
+                    <ErrorState message={error} onRetry={fetchBookings} />
+                ) : visibleBookings.length === 0 ? (
+                    <EmptyState
+                        icon="clipboard"
+                        title="Tidak ada booking"
+                        description={statusFilter ? "Tidak ada booking dengan status ini." : "Belum ada pengajuan booking."}
+                    />
+                ) : (
+                    <TableWrap>
+                        <table className="ui-table">
                             <thead>
                                 <tr>
-                                    <th>No.</th>
+                                    <th className="col-no">No</th>
                                     <th>Kode Booking</th>
-                                    <th>Nama Pemohon</th>
+                                    <th>Pemohon</th>
                                     <th>Kendaraan</th>
                                     <th>Jadwal</th>
                                     <th>Tujuan</th>
                                     <th>Status</th>
-                                    <th>Aksi</th>
+                                    <th className="col-actions">Aksi</th>
                                 </tr>
                             </thead>
 
                             <tbody>
                                 {visibleBookings.map((booking, index) => (
                                     <tr key={booking.id}>
-                                        <td>{index + 1}</td>
-                                        <td>{booking.booking_code}</td>
-                                        <td>{booking.borrower?.full_name || "-"}</td>
+                                        <td className="col-no">{index + 1}</td>
+                                        <td className="col-nowrap"><span className="ui-code">{booking.booking_code}</span></td>
                                         <td>
-                                            {booking.vehicle?.brand || "-"}
-                                            <br />
-                                            <small>{booking.vehicle?.license_plate || ""}</small>
+                                            <span className="ui-cell-main">{booking.borrower?.full_name || "-"}</span>
+                                            <span className="ui-cell-sub">{booking.borrower?.department || ""}</span>
                                         </td>
                                         <td>
+                                            <span className="ui-cell-main">{booking.vehicle?.brand || "-"}</span>
+                                            <span className="ui-cell-sub">{booking.vehicle?.license_plate || ""}</span>
+                                        </td>
+                                        <td className="col-nowrap">
                                             {formatDateTime(booking.start_datetime)}
-                                            <br />
-                                            <small>s.d. {formatDateTime(booking.end_datetime)}</small>
+                                            <span className="ui-cell-sub">s.d. {formatDateTime(booking.end_datetime)}</span>
                                         </td>
                                         <td>{booking.destination}</td>
                                         <td>
-                                            <span className={`booking-status status-${booking.status}`}>
+                                            <StatusBadge tone={BOOKING_STATUS_TONES[booking.status]}>
                                                 {getAdminBookingStatusLabel(booking.status)}
-                                            </span>
+                                            </StatusBadge>
                                         </td>
-                                        <td>
-                                            <button
-                                                className="btn-edit"
+                                        <td className="col-actions">
+                                            <ActionButton
+                                                variant={booking.status === "pending" ? "primary" : "detail"}
+                                                icon={booking.status === "pending" ? "check" : "eye"}
                                                 onClick={() => setSelectedBooking(booking)}
                                             >
-                                                Detail
-                                            </button>
+                                                {booking.status === "pending" ? "Tinjau" : "Detail"}
+                                            </ActionButton>
                                         </td>
                                     </tr>
                                 ))}
                             </tbody>
                         </table>
-                    </div>
+                    </TableWrap>
                 )}
-            </div>
+            </Card>
+
+            <Card title="Laporan Booking (PDF)" subtitle="Unduh rekap booking per periode untuk arsip atau rapat.">
+                <form className="ui-filter-grid" onSubmit={handleDownloadReport}>
+                    <Field label="Dari tanggal" required>
+                        <input type="date" required value={report.start_date} onChange={updateReport("start_date")} />
+                    </Field>
+                    <Field label="Sampai tanggal" required>
+                        <input
+                            type="date"
+                            required
+                            min={report.start_date}
+                            value={report.end_date}
+                            onChange={updateReport("end_date")}
+                        />
+                    </Field>
+                    <Field label="Kendaraan">
+                        <select value={report.vehicle_id} onChange={updateReport("vehicle_id")}>
+                            <option value="">Semua kendaraan</option>
+                            {vehicles.map((vehicle) => (
+                                <option key={vehicle.id} value={vehicle.id}>
+                                    {vehicle.brand} ({vehicle.license_plate})
+                                </option>
+                            ))}
+                        </select>
+                    </Field>
+                    <Field label="Status">
+                        <select value={report.status} onChange={updateReport("status")}>
+                            {STATUS_FILTERS.map((item) => (
+                                <option key={item.value} value={item.value}>
+                                    {item.value ? item.label : "Semua status"}
+                                </option>
+                            ))}
+                        </select>
+                    </Field>
+                    <Button type="submit" icon="download" disabled={downloading}>
+                        {downloading ? "Menyiapkan..." : "Unduh Laporan"}
+                    </Button>
+                </form>
+            </Card>
 
             {selectedBooking && (
                 <BookingDetailModal

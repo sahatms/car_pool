@@ -1,4 +1,7 @@
-export default function UserLayout({ page, setPage, children }) {
+import ProfileMenu from "../components/common/ProfileMenu";
+import Icon from "../components/common/Icon";
+
+export default function UserLayout({ page, setPage, children, admin, onLoginAdmin, onOpenAdmin, onLogoutAdmin }) {
   const pageTitle = page === "dashboard" ? "Dashboard" : page === "history" ? "Riwayat Booking" : "Form Peminjaman";
 
   return (
@@ -11,15 +14,31 @@ export default function UserLayout({ page, setPage, children }) {
           </span>
         </div>
         <p className="nav-caption">MENU UTAMA</p>
-        <button className={`nav-link ${page === "dashboard" ? "active" : ""}`} onClick={() => setPage("dashboard")}><span>▦</span> Dashboard</button>
-        <button className={`nav-link ${page === "history" ? "active" : ""}`} onClick={() => setPage("history")}><span>◷</span> Riwayat Booking</button>
-        <div className="sidebar-note"><div className="note-icon">✦</div><strong>Butuh kendaraan?</strong><p>Pilih kendaraan yang tersedia dan lengkapi formulir peminjaman.</p></div>
-        <div className="sidebar-footer">Car Pool Management<br /><span>Draft tampilan pengguna</span></div>
+        <button
+          type="button"
+          className={`nav-link ${page === "dashboard" || page === "booking" ? "active" : ""}`}
+          onClick={() => setPage("dashboard")}
+        >
+          <Icon name="dashboard" size={18} /> Dashboard
+        </button>
+        <button
+          type="button"
+          className={`nav-link ${page === "history" ? "active" : ""}`}
+          onClick={() => setPage("history")}
+        >
+          <Icon name="clock" size={18} /> Riwayat Booking
+        </button>
+        <div className="sidebar-footer">Sistem Informasi Manajemen Kendaraan</div>
       </aside>
       <main className="main-content">
         <header className="topbar">
           <div className="breadcrumb">Car Pool <span>/</span> {pageTitle}</div>
-          <div className="profile"><div className="avatar">U</div><div><strong>Pengguna</strong><small>Akses umum</small></div></div>
+          <ProfileMenu
+            admin={admin}
+            onLoginAdmin={onLoginAdmin}
+            onOpenAdmin={onOpenAdmin}
+            onLogoutAdmin={onLogoutAdmin}
+          />
         </header>
         {children}
       </main>

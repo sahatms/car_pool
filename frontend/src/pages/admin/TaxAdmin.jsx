@@ -1,136 +1,205 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
     getAdminTaxRecords,
     getAdminVehicles,
     createAdminTaxRecord,
     updateAdminTaxRecord,
+    deleteAdminTaxRecord,
+    API_URL,
 } from "../../services/api";
 import Toast from "../../components/common/Toast";
+import {
+    ActionButton,
+    ActionGroup,
+    Button,
+    Card,
+    ConfirmDeleteModal,
+    DetailList,
+    EmptyState,
+    ErrorState,
+    Field,
+    FormAlert,
+    FormGrid,
+    FormModal,
+    LoadingState,
+    Modal,
+    PageHeader,
+    StatusBadge,
+    TableWrap,
+} from "../../components/common/ui";
+import {
+    TAX_TYPE_LABELS,
+    formatCurrency,
+    formatDate,
+    getTaxReminderTone,
+    toDateInput,
+    vehicleName,
+} from "../../utils/format";
+
+const STORAGE_URL = API_URL.replace(/\/api$/, "/storage");
+
+const EMPTY_FORM = {
+    vehicle_id: "",
+    tax_type: "pajak_kendaraan",
+    due_date: "",
+    notes: "",
+};
+
+const EMPTY_PAYMENT = {
+    paid_date: "",
+    amount: "",
+    payment_proof: null,
+};
 
 export default function TaxAdmin() {
     const [taxRecords, setTaxRecords] = useState([]);
+    const [vehicles, setVehicles] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
-    const [vehicles, setVehicles] = useState([]);
-    const [showForm, setShowForm] = useState(false);
     const [toast, setToast] = useState(null);
-    const [selectedTax, setSelectedTax] = useState(null);
-    const [showPaymentForm, setShowPaymentForm] = useState(false);
-    const [paymentData, setPaymentData] = useState({
-        paid_date: "",
-        amount: "",
-        payment_proof: null,
-    });
-    const [selectedPaymentTaxId, setSelectedPaymentTaxId] = useState("");
+
+    const [showForm, setShowForm] = useState(false);
     const [editingTax, setEditingTax] = useState(null);
+    const [formData, setFormData] = useState(EMPTY_FORM);
+    const [formError, setFormError] = useState("");
+    const [saving, setSaving] = useState(false);
 
-    const [formData, setFormData] = useState({
-        vehicle_id: "",
-        tax_type: "pajak_kendaraan",
-        due_date: "",
-        paid_date: "",
-        amount: "",
-        payment_proof: null,
-        notes: "",
-    });
+    const [showPaymentForm, setShowPaymentForm] = useState(false);
+    const [selectedPaymentTaxId, setSelectedPaymentTaxId] = useState("");
+    const [paymentData, setPaymentData] = useState(EMPTY_PAYMENT);
+    const [paymentError, setPaymentError] = useState("");
 
-    const loadVehicles = async () => {
+    const [selectedTax, setSelectedTax] = useState(null);
+    const [deleteTarget, setDeleteTarget] = useState(null);
+    const [deleting, setDeleting] = useState(false);
+    const [deleteError, setDeleteError] = useState("");
+
+    const loadTaxRecords = async () => {
         try {
-            const result = await getAdminVehicles();
-            setVehicles(result);
-        } catch (error) {
-            setError(error.message);
+            setLoading(true);
+            setError("");
+            setTaxRecords(await getAdminTaxRecords());
+        } catch (err) {
+            setError(err.message || "Gagal mengambil data pajak.");
+        } finally {
+            setLoading(false);
         }
     };
 
-    const handleChange = (e) => {
-        const { name, value, files } = e.target;
-
-        setFormData((prev) => ({
-            ...prev,
-            [name]: name === "payment_proof" ? files[0] : value,
-        }));
+    const loadVehicles = async () => {
+        try {
+            setVehicles(await getAdminVehicles());
+        } catch (err) {
+            setError(err.message);
+        }
     };
 
-    const handleEdit = (record) => {
-        setEditingTax(record);
+    useEffect(() => {
+        loadTaxRecords();
+        loadVehicles();
+    }, []);
 
-        setFormData({
-            vehicle_id: record.vehicle_id || "",
-            tax_type: record.tax_type || "pajak_kendaraan",
-            due_date: record.due_date || "",
-            paid_date: "",
-            amount: "",
-            payment_proof: null,
-            notes: record.notes || "",
-        });
+    const unpaidTaxRecords = useMemo(
+        () => taxRecords.filter((record) => record.payment_status === "Belum dibayar"),
+        [taxRecords]
+    );
 
+    const taxTypeLabel = (type) => TAX_TYPE_LABELS[type] || type;
+
+    /* ---------- Tambah / edit data pajak ---------- */
+    const openCreate = () => {
+        setEditingTax(null);
+        setFormData(EMPTY_FORM);
+        setFormError("");
         setShowForm(true);
     };
 
-    const handlePaymentChange = (e) => {
-        const { name, value, files } = e.target;
+    const openEdit = (record) => {
+        setEditingTax(record);
+        setFormData({
+            vehicle_id: record.vehicle_id || "",
+            tax_type: record.tax_type || "pajak_kendaraan",
+            due_date: toDateInput(record.due_date),
+            notes: record.notes || "",
+        });
+        setFormError("");
+        setShowForm(true);
+    };
 
-        setPaymentData((prev) => ({
-            ...prev,
-            [name]: name === "payment_proof" ? files[0] : value,
-        }));
+    const closeForm = () => {
+        setShowForm(false);
+        setEditingTax(null);
+        setFormError("");
+    };
+
+    const handleChange = (e) => {
+        const { name, value } = e.target;
+        setFormData((prev) => ({ ...prev, [name]: value }));
     };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
 
         try {
-            const payload = new FormData();
+            setSaving(true);
+            setFormError("");
 
+            const payload = new FormData();
             Object.entries(formData).forEach(([key, value]) => {
-                if (value !== null && value !== "") {
-                    payload.append(key, value);
-                }
+                if (value !== null && value !== "") payload.append(key, value);
             });
 
-            if (editingTax) {
+            const isEditing = Boolean(editingTax);
+
+            if (isEditing) {
                 await updateAdminTaxRecord(editingTax.id, payload);
             } else {
                 await createAdminTaxRecord(payload);
             }
 
-            setShowForm(false);
-
-            setFormData({
-                vehicle_id: "",
-                tax_type: "pajak_kendaraan",
-                due_date: "",
-                paid_date: "",
-                amount: "",
-                payment_proof: null,
-                notes: "",
-            });
-
+            closeForm();
             await loadTaxRecords();
-
             setToast({
                 type: "success",
-                message: editingTax
-                    ? "Data Pajak/KIR berhasil diperbarui."
-                    : "Catatan Pajak/KIR berhasil ditambahkan.",
+                message: isEditing ? "Data Pajak/KIR berhasil diperbarui." : "Data Pajak/KIR berhasil ditambahkan.",
             });
-
-            setEditingTax(null);
-        } catch (error) {
-            setToast({
-                type: "error",
-                message: error.message || "Gagal menambahkan catatan pajak/KIR.",
-            });
+        } catch (err) {
+            setFormError(err.message || "Gagal menyimpan data pajak/KIR.");
+        } finally {
+            setSaving(false);
         }
+    };
+
+    /* ---------- Pencatatan pembayaran ---------- */
+    const openPayment = (record) => {
+        setSelectedPaymentTaxId(record ? String(record.id) : "");
+        setPaymentData({
+            ...EMPTY_PAYMENT,
+            amount: record?.amount ?? "",
+        });
+        setPaymentError("");
+        setShowPaymentForm(true);
+    };
+
+    const closePayment = () => {
+        setShowPaymentForm(false);
+        setSelectedPaymentTaxId("");
+        setPaymentError("");
+    };
+
+    const handlePaymentChange = (e) => {
+        const { name, value, files } = e.target;
+        setPaymentData((prev) => ({ ...prev, [name]: name === "payment_proof" ? files[0] : value }));
     };
 
     const handlePaymentSubmit = async (e) => {
         e.preventDefault();
 
         try {
-            const payload = new FormData();
+            setSaving(true);
+            setPaymentError("");
 
+            const payload = new FormData();
             payload.append("paid_date", paymentData.paid_date);
             payload.append("amount", paymentData.amount);
 
@@ -140,389 +209,322 @@ export default function TaxAdmin() {
 
             await updateAdminTaxRecord(selectedPaymentTaxId, payload);
 
-            setShowPaymentForm(false);
-            setSelectedPaymentTaxId("");
-
-            setPaymentData({
-                paid_date: "",
-                amount: "",
-                payment_proof: null,
-            });
-
+            closePayment();
+            setPaymentData(EMPTY_PAYMENT);
             await loadTaxRecords();
-
-            setToast({
-                type: "success",
-                message: "Pembayaran berhasil dicatat.",
-            });
-        } catch (error) {
-            setToast({
-                type: "error",
-                message: error.message || "Gagal menyimpan pembayaran.",
-            });
-        }
-    };
-
-    const loadTaxRecords = async () => {
-        try {
-            setLoading(true);
-            setError("");
-
-            const result = await getAdminTaxRecords();
-            setTaxRecords(result);
-        } catch (error) {
-            setError(error.message);
+            setToast({ type: "success", message: "Pembayaran berhasil dicatat." });
+        } catch (err) {
+            setPaymentError(err.message || "Gagal menyimpan pembayaran.");
         } finally {
-            setLoading(false);
+            setSaving(false);
         }
     };
 
-    useEffect(() => {
-        loadTaxRecords();
-        loadVehicles();
-    }, []);
+    /* ---------- Hapus ---------- */
+    const confirmDelete = async () => {
+        if (!deleteTarget) return;
 
-    const getTaxTypeLabel = (type) => {
-        return type === "pajak_kendaraan"
-            ? "Pajak Kendaraan"
-            : type === "KIR"
-                ? "KIR"
-                : type;
+        try {
+            setDeleting(true);
+            setDeleteError("");
+
+            const result = await deleteAdminTaxRecord(deleteTarget.id);
+
+            setDeleteTarget(null);
+            await loadTaxRecords();
+            setToast({ type: "success", message: result.message || "Data Pajak/KIR berhasil dihapus." });
+        } catch (err) {
+            setDeleteError(err.message || "Gagal menghapus data pajak/KIR.");
+        } finally {
+            setDeleting(false);
+        }
     };
 
-    const unpaidTaxRecords = taxRecords.filter(
-        (record) => record.payment_status === "Belum dibayar"
+    const paidBadge = (record) => (
+        <StatusBadge tone={record.payment_status === "Lunas" ? "success" : "warning"}>
+            {record.payment_status || "-"}
+        </StatusBadge>
+    );
+
+    const reminderBadge = (record) => (
+        <StatusBadge tone={getTaxReminderTone(record)}>{record.reminder_status || "-"}</StatusBadge>
     );
 
     return (
-        <section className="page-content tax-page">
-            <div className="tax-header">
-                <button
-                    className="tax-add-btn"
-                    onClick={() => setShowForm(true)}
-                >
-                    + Tambah Data Pajak/KIR
-                </button>
+        <div className="ui-page">
+            <Toast message={toast?.message} type={toast?.type} onClose={() => setToast(null)} />
 
-                <button
-                    className="tax-payment-btn"
-                    onClick={() => setShowPaymentForm(true)}
-                >
-                    + Tambah Pembayaran
-                </button>
-            </div>
+            <PageHeader
+                title="Pajak & KIR"
+                description="Pantau jatuh tempo pajak kendaraan dan KIR, lalu catat pembayarannya."
+                actions={
+                    <>
+                        <Button variant="secondary" icon="money" onClick={() => openPayment(null)}>
+                            Catat Pembayaran
+                        </Button>
+                        <Button icon="plus" onClick={openCreate}>
+                            Tambah Data Pajak/KIR
+                        </Button>
+                    </>
+                }
+            />
 
-            {loading && <p>Memuat data pajak dan KIR...</p>}
-
-            {error && <p className="error-message">{error}</p>}
-
-            {!loading && !error && taxRecords.length === 0 && (
-                <p>Belum ada data pajak dan KIR.</p>
-            )}
-
-            {!loading && !error && taxRecords.length > 0 && (
-                <div className="tax-table-wrapper">
-                    <table className="tax-table">
-                        <thead>
-                            <tr>
-                                <th>Kendaraan</th>
-                                <th>Jenis</th>
-                                <th>Jatuh Tempo</th>
-                                <th>Tanggal Bayar</th>
-                                <th>Nominal</th>
-                                <th>Status</th>
-                                <th>Pengingat</th>
-                                <th>Aksi</th>
-                            </tr>
-                        </thead>
-
-                        <tbody>
-                            {taxRecords.map((record) => (
-                                <tr key={record.id}>
-                                    <td>
-                                        {record.vehicle?.brand || "-"}{" "}
-                                        {record.vehicle?.license_plate || ""}
-                                    </td>
-                                    <td>{getTaxTypeLabel(record.tax_type)}</td>
-                                    <td>{record.due_date || "-"}</td>
-                                    <td>{record.paid_date || "-"}</td>
-                                    <td>
-                                        {record.amount
-                                            ? `Rp ${Number(record.amount).toLocaleString("id-ID")}`
-                                            : "-"}
-                                    </td>
-                                    <td>{record.payment_status || "-"}</td>
-                                    <td>{record.reminder_status || "-"}</td>
-                                    <td>
-                                        <button
-                                            className="btn-detail"
-                                            onClick={() => setSelectedTax(record)}
-                                        >
-                                            Detail
-                                        </button>
-
-                                        <button
-                                            className="btn-edit"
-                                            onClick={() => handleEdit(record)}
-                                        >
-                                            Edit
-                                        </button>
-                                    </td>
+            <Card
+                flush
+                title="Daftar Pajak & KIR"
+                subtitle={
+                    loading
+                        ? "Memuat..."
+                        : `${taxRecords.length} catatan · ${unpaidTaxRecords.length} belum dibayar`
+                }
+            >
+                {loading ? (
+                    <LoadingState text="Memuat data pajak dan KIR..." />
+                ) : error ? (
+                    <ErrorState message={error} onRetry={loadTaxRecords} />
+                ) : taxRecords.length === 0 ? (
+                    <EmptyState
+                        icon="file"
+                        title="Belum ada data pajak atau KIR"
+                        description="Tambahkan jatuh tempo agar pengingat muncul di dashboard."
+                        action={<Button icon="plus" onClick={openCreate}>Tambah Data Pajak/KIR</Button>}
+                    />
+                ) : (
+                    <TableWrap>
+                        <table className="ui-table">
+                            <thead>
+                                <tr>
+                                    <th className="col-no">No</th>
+                                    <th>Kendaraan</th>
+                                    <th>Jenis</th>
+                                    <th>Jatuh Tempo</th>
+                                    <th>Tanggal Bayar</th>
+                                    <th className="col-num">Nominal</th>
+                                    <th>Status</th>
+                                    <th>Pengingat</th>
+                                    <th className="col-actions">Aksi</th>
                                 </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
-            )}
+                            </thead>
+
+                            <tbody>
+                                {taxRecords.map((record, index) => (
+                                    <tr key={record.id}>
+                                        <td className="col-no">{index + 1}</td>
+                                        <td>
+                                            <span className="ui-cell-main">{record.vehicle?.brand || "-"}</span>
+                                            <span className="ui-cell-sub">{record.vehicle?.license_plate || ""}</span>
+                                        </td>
+                                        <td className="col-nowrap">{taxTypeLabel(record.tax_type)}</td>
+                                        <td className="col-nowrap">{formatDate(record.due_date)}</td>
+                                        <td className="col-nowrap">{formatDate(record.paid_date)}</td>
+                                        <td className="col-num">{formatCurrency(record.amount)}</td>
+                                        <td>{paidBadge(record)}</td>
+                                        <td>{reminderBadge(record)}</td>
+                                        <td className="col-actions">
+                                            <ActionGroup>
+                                                {record.payment_status === "Belum dibayar" && (
+                                                    <ActionButton variant="success" icon="money" onClick={() => openPayment(record)}>
+                                                        Bayar
+                                                    </ActionButton>
+                                                )}
+                                                <ActionButton variant="detail" compact onClick={() => setSelectedTax(record)}>
+                                                    Detail
+                                                </ActionButton>
+                                                <ActionButton variant="edit" compact onClick={() => openEdit(record)}>
+                                                    Edit
+                                                </ActionButton>
+                                                <ActionButton
+                                                    variant="delete"
+                                                    compact
+                                                    onClick={() => {
+                                                        setDeleteError("");
+                                                        setDeleteTarget(record);
+                                                    }}
+                                                >
+                                                    Hapus
+                                                </ActionButton>
+                                            </ActionGroup>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </TableWrap>
+                )}
+            </Card>
 
             {selectedTax && (
-                <div className="modal-overlay">
-                    <div className="modal-content">
-                        <h2>Detail Pajak / KIR</h2>
-
-                        <div className="maintenance-detail-list">
-                            <p>
-                                <strong>Kendaraan:</strong>{" "}
-                                {selectedTax.vehicle?.brand || "-"}{" "}
-                                {selectedTax.vehicle?.license_plate || ""}
-                            </p>
-
-                            <p>
-                                <strong>Jenis Administrasi:</strong>{" "}
-                                {getTaxTypeLabel(selectedTax.tax_type)}
-                            </p>
-
-                            <p>
-                                <strong>Tanggal Jatuh Tempo:</strong>{" "}
-                                {selectedTax.due_date || "-"}
-                            </p>
-
-                            <p>
-                                <strong>Tanggal Pembayaran:</strong>{" "}
-                                {selectedTax.paid_date || "-"}
-                            </p>
-
-                            <p>
-                                <strong>Nominal:</strong>{" "}
-                                {selectedTax.amount
-                                    ? `Rp ${Number(selectedTax.amount).toLocaleString("id-ID")}`
-                                    : "-"}
-                            </p>
-
-                            <p>
-                                <strong>Status:</strong>{" "}
-                                {selectedTax.payment_status || "-"}
-                            </p>
-
-                            <p>
-                                <strong>Pengingat:</strong>{" "}
-                                {selectedTax.reminder_status || "-"}
-                            </p>
-
-                            <p>
-                                <strong>Catatan:</strong>{" "}
-                                {selectedTax.notes || "-"}
-                            </p>
-
-                            <p>
-                                <strong>Bukti Pembayaran:</strong>{" "}
-                                {selectedTax.payment_proof_path ? (
+                <Modal
+                    title="Detail Pajak / KIR"
+                    subtitle={vehicleName(selectedTax.vehicle)}
+                    onClose={() => setSelectedTax(null)}
+                    footer={
+                        <Button variant="secondary" onClick={() => setSelectedTax(null)}>
+                            Tutup
+                        </Button>
+                    }
+                >
+                    <DetailList
+                        items={[
+                            ["Kendaraan", vehicleName(selectedTax.vehicle)],
+                            ["Jenis administrasi", taxTypeLabel(selectedTax.tax_type)],
+                            ["Jatuh tempo", formatDate(selectedTax.due_date)],
+                            ["Tanggal pembayaran", formatDate(selectedTax.paid_date)],
+                            ["Nominal", formatCurrency(selectedTax.amount)],
+                            ["Status", paidBadge(selectedTax)],
+                            ["Pengingat", reminderBadge(selectedTax)],
+                            ["Catatan", selectedTax.notes || "-"],
+                            [
+                                "Bukti pembayaran",
+                                selectedTax.payment_proof_path ? (
                                     <a
-                                        href={`http://127.0.0.1:8000/storage/${selectedTax.payment_proof_path}`}
+                                        key="p"
+                                        href={`${STORAGE_URL}/${selectedTax.payment_proof_path}`}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                     >
-                                        Lihat Bukti Pembayaran
+                                        Lihat bukti pembayaran
                                     </a>
                                 ) : (
                                     "Belum ada bukti"
-                                )}
-                            </p>
-                        </div>
-
-                        <div className="form-actions">
-                            <button
-                                type="button"
-                                onClick={() => setSelectedTax(null)}
-                            >
-                                Tutup
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                                ),
+                            ],
+                        ]}
+                    />
+                </Modal>
             )}
 
             {showPaymentForm && (
-                <div className="modal-overlay">
-                    <div className="modal-content">
-                        <h2>Tambah Pembayaran</h2>
+                <FormModal
+                    formId="tax-payment-form"
+                    title="Catat Pembayaran"
+                    subtitle="Pilih data pajak/KIR yang dibayar dan lampirkan buktinya."
+                    onClose={closePayment}
+                    onSubmit={handlePaymentSubmit}
+                    saving={saving}
+                    submitLabel="Simpan Pembayaran"
+                >
+                    <FormAlert>{paymentError}</FormAlert>
 
-                        <form onSubmit={handlePaymentSubmit}>
-                            <div className="form-group">
-                                <label>Pilih Data Pajak / KIR</label>
+                    <FormGrid>
+                        <Field
+                            label="Data Pajak / KIR"
+                            required
+                            full
+                            error={unpaidTaxRecords.length === 0 ? "Tidak ada data Pajak/KIR yang belum dibayar." : undefined}
+                        >
+                            <select
+                                value={selectedPaymentTaxId}
+                                onChange={(e) => setSelectedPaymentTaxId(e.target.value)}
+                                required
+                            >
+                                <option value="">Pilih data pajak / KIR</option>
+                                {unpaidTaxRecords.map((record) => (
+                                    <option key={record.id} value={record.id}>
+                                        {vehicleName(record.vehicle)} — {taxTypeLabel(record.tax_type)} (jatuh tempo{" "}
+                                        {formatDate(record.due_date)})
+                                    </option>
+                                ))}
+                            </select>
+                        </Field>
 
-                                <select
-                                    value={selectedPaymentTaxId}
-                                    onChange={(e) =>
-                                        setSelectedPaymentTaxId(e.target.value)
-                                    }
-                                    required
-                                >
-                                    <option value="">Pilih Data Pajak / KIR</option>
+                        <Field label="Tanggal Pembayaran" required>
+                            <input
+                                type="date"
+                                name="paid_date"
+                                value={paymentData.paid_date}
+                                onChange={handlePaymentChange}
+                                required
+                            />
+                        </Field>
 
-                                    {unpaidTaxRecords.map((record) => (
-                                        <option key={record.id} value={record.id}>
-                                            {record.vehicle?.brand} -{" "}
-                                            {record.vehicle?.license_plate} (
-                                            {getTaxTypeLabel(record.tax_type)})
-                                        </option>
-                                    ))}
-                                </select>
+                        <Field label="Nominal (Rp)" required>
+                            <input
+                                type="number"
+                                name="amount"
+                                value={paymentData.amount}
+                                onChange={handlePaymentChange}
+                                min="0"
+                                placeholder="Masukkan nominal"
+                                required
+                            />
+                        </Field>
 
-                                {unpaidTaxRecords.length === 0 && (
-                                    <p className="error-message">
-                                        Tidak ada data Pajak/KIR yang belum lunas.
-                                    </p>
-                                )}
-                            </div>
-
-                            <div className="form-group">
-                                <label>Tanggal Pembayaran</label>
-                                <input
-                                    type="date"
-                                    name="paid_date"
-                                    value={paymentData.paid_date}
-                                    onChange={handlePaymentChange}
-                                    required
-                                />
-                            </div>
-
-                            <div className="form-group">
-                                <label>Nominal Pembayaran</label>
-                                <input
-                                    type="number"
-                                    name="amount"
-                                    value={paymentData.amount}
-                                    onChange={handlePaymentChange}
-                                    min="0"
-                                    placeholder="Masukkan nominal"
-                                    required
-                                />
-                            </div>
-
-                            <div className="form-group">
-                                <label>Bukti Pembayaran</label>
-                                <input
-                                    type="file"
-                                    name="payment_proof"
-                                    accept=".pdf,.jpg,.jpeg,.png"
-                                    onChange={handlePaymentChange}
-                                />
-                            </div>
-
-                            <div className="form-actions">
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setShowPaymentForm(false);
-                                        setSelectedPaymentTaxId("");
-                                    }}
-                                >
-                                    Batal
-                                </button>
-
-                                <button
-                                    type="submit"
-                                    disabled={unpaidTaxRecords.length === 0}
-                                >
-                                    Simpan Pembayaran
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+                        <Field label="Bukti Pembayaran" full hint="Format PDF, JPG, atau PNG.">
+                            <input
+                                type="file"
+                                name="payment_proof"
+                                accept=".pdf,.jpg,.jpeg,.png"
+                                onChange={handlePaymentChange}
+                            />
+                        </Field>
+                    </FormGrid>
+                </FormModal>
             )}
 
             {showForm && (
-                <div className="modal-overlay">
-                    <div className="modal-content">
-                        <h2>Tambah Pajak / KIR</h2>
+                <FormModal
+                    formId="tax-form"
+                    title={editingTax ? "Edit Pajak / KIR" : "Tambah Pajak / KIR"}
+                    subtitle={editingTax ? vehicleName(editingTax.vehicle) : "Catat jatuh tempo pajak kendaraan atau KIR."}
+                    onClose={closeForm}
+                    onSubmit={handleSubmit}
+                    saving={saving}
+                    submitLabel={editingTax ? "Simpan Perubahan" : "Simpan Data"}
+                >
+                    <FormAlert>{formError}</FormAlert>
 
-                        <form onSubmit={handleSubmit}>
-                            <div className="form-group">
-                                <label>Kendaraan</label>
-                                <select
-                                    name="vehicle_id"
-                                    value={formData.vehicle_id}
-                                    onChange={handleChange}
-                                    required
-                                >
-                                    <option value="">Pilih Kendaraan</option>
-                                    {vehicles.map((vehicle) => (
-                                        <option key={vehicle.id} value={vehicle.id}>
-                                            {vehicle.brand} - {vehicle.license_plate}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
+                    <FormGrid>
+                        <Field label="Kendaraan" required full>
+                            <select name="vehicle_id" value={formData.vehicle_id} onChange={handleChange} required>
+                                <option value="">Pilih kendaraan</option>
+                                {vehicles.map((vehicle) => (
+                                    <option key={vehicle.id} value={vehicle.id}>
+                                        {vehicle.brand} - {vehicle.license_plate}
+                                    </option>
+                                ))}
+                            </select>
+                        </Field>
 
-                            <div className="form-group">
-                                <label>Jenis Administrasi</label>
-                                <select
-                                    name="tax_type"
-                                    value={formData.tax_type}
-                                    onChange={handleChange}
-                                    required
-                                >
-                                    <option value="pajak_kendaraan">Pajak Kendaraan</option>
-                                    <option value="KIR">KIR</option>
-                                </select>
-                            </div>
+                        <Field label="Jenis Administrasi" required>
+                            <select name="tax_type" value={formData.tax_type} onChange={handleChange} required>
+                                <option value="pajak_kendaraan">Pajak Kendaraan</option>
+                                <option value="KIR">KIR</option>
+                            </select>
+                        </Field>
 
-                            <div className="form-group">
-                                <label>Tanggal Jatuh Tempo</label>
-                                <input
-                                    type="date"
-                                    name="due_date"
-                                    value={formData.due_date}
-                                    onChange={handleChange}
-                                    required
-                                />
-                            </div>
+                        <Field label="Tanggal Jatuh Tempo" required>
+                            <input type="date" name="due_date" value={formData.due_date} onChange={handleChange} required />
+                        </Field>
 
-                            <div className="form-group">
-                                <label>Catatan</label>
-                                <textarea
-                                    name="notes"
-                                    value={formData.notes}
-                                    onChange={handleChange}
-                                    placeholder="Tambahkan informasi jika diperlukan"
-                                />
-                            </div>
-
-                            <div className="form-actions">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowForm(false)}
-                                >
-                                    Batal
-                                </button>
-
-                                <button type="submit">
-                                    Simpan Data
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+                        <Field label="Catatan" full>
+                            <textarea
+                                name="notes"
+                                value={formData.notes}
+                                onChange={handleChange}
+                                placeholder="Tambahkan informasi jika diperlukan"
+                            />
+                        </Field>
+                    </FormGrid>
+                </FormModal>
             )}
 
-            <Toast
-                message={toast?.message}
-                type={toast?.type}
-                onClose={() => setToast(null)}
-            />
-
-        </section>
+            {deleteTarget && (
+                <ConfirmDeleteModal
+                    title="Hapus data Pajak/KIR?"
+                    description="Catatan berikut beserta file bukti pembayarannya akan dihapus permanen."
+                    details={[
+                        ["Kendaraan", vehicleName(deleteTarget.vehicle)],
+                        ["Jenis", taxTypeLabel(deleteTarget.tax_type)],
+                        ["Jatuh tempo", formatDate(deleteTarget.due_date)],
+                        ["Status", deleteTarget.payment_status],
+                    ]}
+                    deleting={deleting}
+                    error={deleteError}
+                    onConfirm={confirmDelete}
+                    onClose={() => setDeleteTarget(null)}
+                />
+            )}
+        </div>
     );
 }

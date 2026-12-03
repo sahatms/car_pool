@@ -37,7 +37,7 @@ export async function loginAdmin(payload) {
     body: JSON.stringify(payload),
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
     const errors = result.errors
@@ -89,7 +89,7 @@ export async function getVehicles() {
     throw new Error("Gagal mengambil data kendaraan.");
   }
 
-  const result = await response.json();
+  const result = await readJson(response);
   return result.data || [];
 }
 
@@ -104,7 +104,7 @@ export async function createBooking(payload) {
     body: JSON.stringify(payload),
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
     const validationErrors = result.errors
@@ -127,17 +127,36 @@ export async function getAdminBookings() {
     },
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal mengambil data booking.");
+    throw new Error(extractError(result, "Gagal mengambil data booking."));
   }
 
   return result.data || [];
 }
 
-// Menggabungkan pesan error validasi Laravel (422) menjadi satu teks.
+// Mengubah respons error Laravel menjadi pesan yang mudah dipahami.
 function extractError(result, fallback) {
+  const status = result?.__status;
+
+  if (status === 401) {
+    return "Sesi login berakhir. Silakan masuk kembali.";
+  }
+
+  if (status === 403) {
+    return "Anda tidak memiliki izin untuk melakukan tindakan ini.";
+  }
+
+  if (status === 404) {
+    return "Data tidak ditemukan. Mungkin sudah dihapus. Muat ulang halaman.";
+  }
+
+  if (status >= 500) {
+    return `${fallback} Terjadi kesalahan di server.`;
+  }
+
+  // Validasi 422: gabungkan seluruh pesan field.
   if (result?.errors) {
     return Object.values(result.errors).flat().join("\n");
   }
@@ -146,11 +165,19 @@ function extractError(result, fallback) {
 }
 
 async function readJson(response) {
+  let body;
+
   try {
-    return await response.json();
+    body = await response.json();
   } catch {
-    return {};
+    body = {};
   }
+
+  if (!response.ok && body && typeof body === "object") {
+    body.__status = response.status;
+  }
+
+  return body;
 }
 
 // PUBLIK: kalender ketersediaan kendaraan (tanpa data pribadi).
@@ -284,23 +311,38 @@ export async function downloadBookingReport(params) {
   URL.revokeObjectURL(url);
 }
 
-// Mengambil catatan pajak untuk Admin
+// Mengambil semua halaman dari endpoint Laravel paginate().
+async function fetchAllPages(path, fallbackMessage) {
+  const items = [];
+  let page = 1;
+  let lastPage;
+
+  do {
+    const separator = path.includes("?") ? "&" : "?";
+    const response = await fetch(`${API_URL}${path}${separator}page=${page}`, {
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${getToken()}`,
+      },
+    });
+
+    const result = await readJson(response);
+
+    if (!response.ok) {
+      throw new Error(extractError(result, fallbackMessage));
+    }
+
+    items.push(...(result.data || []));
+    lastPage = result.last_page || 1;
+    page += 1;
+  } while (page <= lastPage && page <= 50);
+
+  return items;
+}
+
+// Mengambil catatan pajak untuk Admin (semua halaman)
 export async function getAdminTaxRecords() {
-  const response = await fetch(`${API_URL}/vehicle-tax-records`, {
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${getToken()}`,
-    },
-  });
-
-  const result = await response.json();
-
-  if (!response.ok) {
-    throw new Error(result.message || "Gagal mengambil data pajak.");
-  }
-
-  // Laravel paginate mengembalikan daftar pada properti data
-  return result.data || [];
+  return fetchAllPages("/vehicle-tax-records", "Gagal mengambil data pajak.");
 }
 
 export async function createAdminTaxRecord(payload) {
@@ -313,10 +355,10 @@ export async function createAdminTaxRecord(payload) {
     body: payload,
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal menambahkan data pajak.");
+    throw new Error(extractError(result, "Gagal menambahkan data pajak."));
   }
 
   return result;
@@ -334,10 +376,10 @@ export async function updateAdminTaxRecord(id, payload) {
     body: payload,
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal memperbarui data pajak.");
+    throw new Error(extractError(result, "Gagal memperbarui data pajak."));
   }
 
   return result;
@@ -352,10 +394,10 @@ export async function deleteAdminTaxRecord(id) {
     },
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal menghapus data pajak.");
+    throw new Error(extractError(result, "Gagal menghapus data pajak."));
   }
 
   return result;
@@ -370,10 +412,10 @@ export const getAdminVehicles = async () => {
     },
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal mengambil data kendaraan.");
+    throw new Error(extractError(result, "Gagal mengambil data kendaraan."));
   }
 
   return result.data || [];
@@ -391,10 +433,10 @@ export const createVehicle = async (payload) => {
     body: JSON.stringify(payload),
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal menambahkan kendaraan.");
+    throw new Error(extractError(result, "Gagal menambahkan kendaraan."));
   }
 
   return result;
@@ -412,10 +454,10 @@ export const updateVehicle = async (id, payload) => {
     body: JSON.stringify(payload),
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal mengubah kendaraan.");
+    throw new Error(extractError(result, "Gagal mengubah kendaraan."));
   }
 
   return result;
@@ -431,10 +473,10 @@ export const deleteVehicle = async (id) => {
     },
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal menghapus kendaraan.");
+    throw new Error(extractError(result, "Gagal menghapus kendaraan."));
   }
 
   return result;
@@ -451,14 +493,10 @@ export async function createVehicleUsage(bookingId, payload) {
     body: JSON.stringify(payload),
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    const errors = result.errors
-      ? Object.values(result.errors).flat().join("\n")
-      : result.message;
-
-    throw new Error(errors || "Gagal mencatat penggunaan kendaraan.");
+    throw new Error(extractError(result, "Gagal mencatat penggunaan kendaraan."));
   }
 
   return result;
@@ -475,36 +513,49 @@ export async function createVehicleReturn(usageId, payload) {
     body: JSON.stringify(payload),
   });
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    const errors = result.errors
-      ? Object.values(result.errors).flat().join("\n")
-      : result.message;
-
-    throw new Error(errors || "Gagal mencatat pengembalian kendaraan.");
+    throw new Error(extractError(result, "Gagal mencatat pengembalian kendaraan."));
   }
 
   return result;
 }
 
+// Mengambil data maintenance (semua halaman). Bentuk { data } dipertahankan.
 export const getAdminMaintenances = async () => {
-  const response = await fetch(`${API_URL}/vehicle-maintenances`, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${getToken()}`,
-      Accept: "application/json",
-    },
-  });
+  const data = await fetchAllPages(
+    "/vehicle-maintenances",
+    "Gagal mengambil data maintenance."
+  );
 
-  const result = await response.json();
+  return { data };
+};
+
+// Menyimpan maintenance (tambah / ubah). payload berupa FormData.
+export async function saveAdminMaintenance(id, payload) {
+  if (id) payload.append("_method", "PUT");
+
+  const response = await fetch(
+    id ? `${API_URL}/vehicle-maintenances/${id}` : `${API_URL}/vehicle-maintenances`,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${getToken()}`,
+      },
+      body: payload,
+    }
+  );
+
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal mengambil data maintenance.");
+    throw new Error(extractError(result, "Gagal menyimpan data maintenance."));
   }
 
   return result;
-};
+}
 
 export const deleteAdminMaintenance = async (id) => {
   const response = await fetch(
@@ -518,10 +569,10 @@ export const deleteAdminMaintenance = async (id) => {
     }
   );
 
-  const result = await response.json();
+  const result = await readJson(response);
 
   if (!response.ok) {
-    throw new Error(result.message || "Gagal menghapus maintenance.");
+    throw new Error(extractError(result, "Gagal menghapus maintenance."));
   }
 
   return result;

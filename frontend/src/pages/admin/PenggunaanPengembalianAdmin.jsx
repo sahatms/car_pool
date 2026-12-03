@@ -1,7 +1,27 @@
-
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getAdminBookings, createVehicleUsage, createVehicleReturn } from "../../services/api";
 import Toast from "../../components/common/Toast";
+import {
+    ActionButton,
+    ActionGroup,
+    Button,
+    Card,
+    DetailList,
+    DetailSection,
+    EmptyState,
+    ErrorState,
+    Field,
+    FormAlert,
+    FormGrid,
+    FormModal,
+    LoadingState,
+    Modal,
+    PageHeader,
+    StatusBadge,
+    TableWrap,
+} from "../../components/common/ui";
+import { formatDateTime } from "../../utils/bookingStatus";
+import { formatNumber } from "../../utils/format";
 
 function getUsage(booking) {
     return booking.vehicle_usage || booking.vehicleUsage;
@@ -11,41 +31,46 @@ function getVehicleReturn(usage) {
     return usage?.vehicle_return || usage?.vehicleReturn;
 }
 
-function getUsageStatusLabel(booking, usage) {
+// Status operasional penggunaan (bukan status kendaraan).
+function getUsageStatus(booking, usage) {
     if (booking.status === "approved") {
-        return usage ? "Sedang Digunakan" : "Siap Digunakan";
+        return usage
+            ? { label: "Sedang Digunakan", tone: "warning", group: "in_use" }
+            : { label: "Siap Digunakan", tone: "info", group: "ready" };
     }
 
-    return {
-        pending: "Menunggu Persetujuan",
-        cancelled: "Dibatalkan",
-        completed: "Selesai",
-    }[booking.status] || booking.status;
+    if (booking.status === "completed") {
+        return { label: "Selesai", tone: "success", group: "done" };
+    }
+
+    return { label: booking.status, tone: "neutral", group: "other" };
 }
 
-function formatDate(date) {
-    if (!date) return "-";
+const CONDITION_LABELS = {
+    baik: "Baik",
+    rusak: "Rusak",
+    perlu_perbaikan: "Perlu Perbaikan",
+};
 
-    return new Date(date).toLocaleString("id-ID", {
-        dateStyle: "medium",
-        timeStyle: "short",
-    });
-}
+const FILTERS = [
+    { value: "active", label: "Perlu tindakan" },
+    { value: "done", label: "Selesai" },
+    { value: "all", label: "Semua" },
+];
 
 function toDateTimeLocal(date) {
     const value = date ? new Date(date) : new Date();
-
     const offset = value.getTimezoneOffset();
-    const localDate = new Date(value.getTime() - offset * 60000);
-
-    return localDate.toISOString().slice(0, 16);
+    return new Date(value.getTime() - offset * 60000).toISOString().slice(0, 16);
 }
 
 export default function PenggunaanPengembalianAdmin() {
     const [bookings, setBookings] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+    const [filter, setFilter] = useState("active");
     const [selectedBooking, setSelectedBooking] = useState(null);
+    const [formError, setFormError] = useState("");
     const [saving, setSaving] = useState(false);
     const [detailBooking, setDetailBooking] = useState(null);
     const [toast, setToast] = useState(null);
@@ -68,9 +93,7 @@ export default function PenggunaanPengembalianAdmin() {
         try {
             setLoading(true);
             setError("");
-
-            const data = await getAdminBookings();
-            setBookings(data);
+            setBookings(await getAdminBookings());
         } catch (err) {
             setError(err.message || "Gagal mengambil data booking.");
         } finally {
@@ -82,24 +105,50 @@ export default function PenggunaanPengembalianAdmin() {
         loadBookings();
     }, []);
 
-    function openUsageForm(booking) {
-        setError("");
-        setSelectedBooking(booking);
+    // Hanya booking yang relevan untuk operasional penggunaan.
+    const rows = useMemo(
+        () =>
+            bookings
+                .filter((booking) => ["approved", "completed"].includes(booking.status))
+                .map((booking) => {
+                    const usage = getUsage(booking);
+                    return {
+                        booking,
+                        usage,
+                        vehicleReturn: getVehicleReturn(usage),
+                        status: getUsageStatus(booking, usage),
+                    };
+                }),
+        [bookings]
+    );
 
+    const isActive = (row) => row.status.group === "ready" || row.status.group === "in_use";
+
+    const counts = {
+        active: rows.filter(isActive).length,
+        done: rows.filter((row) => row.status.group === "done").length,
+        all: rows.length,
+    };
+
+    const visibleRows = rows.filter((row) => {
+        if (filter === "active") return isActive(row);
+        if (filter === "done") return row.status.group === "done";
+        return true;
+    });
+
+    function openUsageForm(booking) {
+        setFormError("");
+        setSelectedBooking(booking);
         setUsageForm({
-            actual_start_datetime: toDateTimeLocal(
-                booking.start_datetime
-            ),
+            actual_start_datetime: toDateTimeLocal(booking.start_datetime),
             odometer_start: "",
             usage_notes: "",
         });
     }
 
     function openReturnForm(booking) {
-        const usage = getUsage(booking);
-
+        setFormError("");
         setSelectedBooking(booking);
-
         setReturnForm({
             actual_return_datetime: toDateTimeLocal(),
             odometer_end: "",
@@ -109,29 +158,29 @@ export default function PenggunaanPengembalianAdmin() {
         });
     }
 
+    function closeForm() {
+        setSelectedBooking(null);
+        setFormError("");
+    }
+
     async function handleSubmitUsage(event) {
         event.preventDefault();
-
         if (!selectedBooking) return;
 
         try {
             setSaving(true);
-            setError("");
+            setFormError("");
 
             await createVehicleUsage(selectedBooking.id, {
                 ...usageForm,
                 odometer_start: Number(usageForm.odometer_start),
             });
 
-            setToast({
-                message: "Data penggunaan kendaraan berhasil disimpan!",
-                type: "success",
-            });
-
-            setSelectedBooking(null);
+            setToast({ message: "Data penggunaan kendaraan berhasil disimpan.", type: "success" });
+            closeForm();
             await loadBookings();
         } catch (err) {
-            setError(err.message || "Gagal mencatat penggunaan kendaraan.");
+            setFormError(err.message || "Gagal mencatat penggunaan kendaraan.");
         } finally {
             setSaving(false);
         }
@@ -139,21 +188,23 @@ export default function PenggunaanPengembalianAdmin() {
 
     async function handleSubmitReturn(event) {
         event.preventDefault();
-
         if (!selectedBooking) return;
 
         const usage = getUsage(selectedBooking);
 
         if (!usage) {
-            setError("Data penggunaan kendaraan belum tersedia.");
+            setFormError("Data penggunaan kendaraan belum tersedia.");
+            return;
+        }
+
+        if (Number(returnForm.odometer_end) < Number(usage.odometer_start)) {
+            setFormError(`Kilometer akhir tidak boleh lebih kecil dari kilometer awal (${usage.odometer_start} km).`);
             return;
         }
 
         try {
             setSaving(true);
-            setError("");
-
-            setSaving(true);
+            setFormError("");
 
             const result = await createVehicleReturn(usage.id, {
                 ...returnForm,
@@ -161,390 +212,301 @@ export default function PenggunaanPengembalianAdmin() {
             });
 
             setToast({
-                message: result.message || "Data pengembalian kendaraan berhasil disimpan!",
+                message: result.message || "Data pengembalian kendaraan berhasil disimpan.",
                 type: "success",
             });
-
-            setSelectedBooking(null);
+            closeForm();
             await loadBookings();
         } catch (err) {
-            setToast({
-                message: err.message || "Gagal menyimpan data.",
-                type: "error",
-            });
+            setFormError(err.message || "Gagal menyimpan data pengembalian.");
         } finally {
             setSaving(false);
         }
     }
 
-    const detailUsage = detailBooking
-        ? getUsage(detailBooking)
-        : null;
-
-    const detailReturn = detailUsage
-        ? getVehicleReturn(detailUsage)
-        : null;
+    const selectedUsage = selectedBooking ? getUsage(selectedBooking) : null;
+    const detailUsage = detailBooking ? getUsage(detailBooking) : null;
+    const detailReturn = getVehicleReturn(detailUsage);
 
     return (
-        <section className="page-content">
+        <div className="ui-page">
+            <Toast message={toast?.message} type={toast?.type} onClose={() => setToast(null)} />
 
-            {loading ? (
-                <p>Memuat data booking...</p>
-            ) : (
-                <div className="table-container">
-                    <table className="data-table">
-                        <thead>
-                            <tr>
-                                <th>No</th>
-                                <th>Kode Booking</th>
-                                <th>Pemohon</th>
-                                <th>Kendaraan</th>
-                                <th>Nomor Polisi</th>
-                                <th>Jadwal</th>
-                                <th>Status</th>
-                                <th>Aksi</th>
-                            </tr>
-                        </thead>
-
-                        <tbody>
-                            {bookings.length === 0 ? (
-                                <tr>
-                                    <td colSpan="8">
-                                        Belum ada data booking.
-                                    </td>
-                                </tr>
-                            ) : (
-                                bookings.map((booking, index) => {
-                                    const usage = getUsage(booking);
-                                    const vehicleReturn = getVehicleReturn(usage);
-
-                                    let action = "Belum tersedia";
-
-                                    // Penggunaan hanya untuk booking approved.
-                                    if (booking.status === "approved" && !usage) {
-                                        action = "usage";
-                                    } else if (
-                                        booking.status === "approved" &&
-                                        usage &&
-                                        !vehicleReturn
-                                    ) {
-                                        action = "return";
-                                    } else if (booking.status === "completed") {
-                                        action = "completed";
-                                    }
-
-                                    return (
-                                        <tr key={booking.id}>
-                                            <td>{index + 1}</td>
-                                            <td>{booking.booking_code}</td>
-                                            <td>
-                                                {booking.borrower?.full_name || "-"}
-                                            </td>
-                                            <td>
-                                                {booking.vehicle?.brand || "-"}
-                                            </td>
-                                            <td>
-                                                {booking.vehicle?.license_plate || "-"}
-                                            </td>
-                                            <td>
-                                                {formatDate(booking.start_datetime)}
-                                            </td>
-                                            <td>
-                                                <span className={`booking-status status-${booking.status}`}>
-                                                    {getUsageStatusLabel(booking, usage)}
-                                                </span>
-                                            </td>
-                                            <td>
-                                                {action === "usage" && (
-                                                    <button
-                                                        className="btn-edit"
-                                                        onClick={() => openUsageForm(booking)}
-                                                    >
-                                                        Catat Penggunaan
-                                                    </button>
-                                                )}
-
-                                                {action === "return" && (
-                                                    <button
-                                                        className="btn-edit"
-                                                        onClick={() => openReturnForm(booking)}
-                                                    >
-                                                        Catat Pengembalian
-                                                    </button>
-                                                )}
-
-                                                {usage && (
-                                                    <button
-                                                        className="btn-edit"
-                                                        onClick={() => setDetailBooking(booking)}
-                                                    >
-                                                        Lihat Rincian
-                                                    </button>
-                                                )}
-
-                                                {action === "Belum tersedia" && (
-                                                    <span>-</span>
-                                                )}
-                                            </td>
-                                        </tr>
-                                    );
-                                })
-                            )}
-                        </tbody>
-                    </table>
-                </div>
-            )}
-
-            {selectedBooking && (
-                <div className="usage-modal-overlay">
-                    <div className="usage-modal-content">
-                        {!getUsage(selectedBooking) ? (
-                            <>
-                                <h2>Catat Penggunaan Kendaraan</h2>
-
-                                {error && (
-                                    <div className="usage-error-message">
-                                        {error}
-                                    </div>
-                                )}
-
-                                <form onSubmit={handleSubmitUsage}>
-                                    <label>Waktu Mulai Aktual</label>
-                                    <input
-                                        type="datetime-local"
-                                        required
-                                        value={usageForm.actual_start_datetime}
-                                        onChange={(e) =>
-                                            setUsageForm({
-                                                ...usageForm,
-                                                actual_start_datetime: e.target.value,
-                                            })
-                                        }
-                                    />
-
-                                    <label>Kilometer Awal</label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        required
-                                        value={usageForm.odometer_start}
-                                        onChange={(e) =>
-                                            setUsageForm({
-                                                ...usageForm,
-                                                odometer_start: e.target.value,
-                                            })
-                                        }
-                                    />
-
-                                    <label>Catatan Penggunaan</label>
-                                    <textarea
-                                        value={usageForm.usage_notes}
-                                        onChange={(e) =>
-                                            setUsageForm({
-                                                ...usageForm,
-                                                usage_notes: e.target.value,
-                                            })
-                                        }
-                                    />
-
-                                    <button type="submit" disabled={saving}>
-                                        {saving ? "Menyimpan..." : "Simpan Penggunaan"}
-                                    </button>
-
-                                    <button
-                                        type="button"
-                                        className="outline-button"
-                                        onClick={() => setSelectedBooking(null)}
-                                    >
-                                        Batal
-                                    </button>
-                                </form>
-                            </>
-                        ) : (
-                            <>
-                                <h2>Catat Pengembalian Kendaraan</h2>
-
-                                <form onSubmit={handleSubmitReturn}>
-                                    <label>Waktu Pengembalian Aktual</label>
-                                    <input
-                                        type="datetime-local"
-                                        required
-                                        value={returnForm.actual_return_datetime}
-                                        onChange={(e) =>
-                                            setReturnForm({
-                                                ...returnForm,
-                                                actual_return_datetime: e.target.value,
-                                            })
-                                        }
-                                    />
-
-                                    <label>Kilometer Akhir</label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        required
-                                        value={returnForm.odometer_end}
-                                        onChange={(e) =>
-                                            setReturnForm({
-                                                ...returnForm,
-                                                odometer_end: e.target.value,
-                                            })
-                                        }
-                                    />
-
-                                    <label>Kondisi Kendaraan</label>
-                                    <select
-                                        required
-                                        value={returnForm.vehicle_condition}
-                                        onChange={(e) =>
-                                            setReturnForm({
-                                                ...returnForm,
-                                                vehicle_condition: e.target.value,
-                                                // Usulan otomatis: kondisi tidak baik -> nonaktifkan.
-                                                mark_vehicle_inactive: e.target.value !== "baik",
-                                            })
-                                        }
-                                    >
-                                        <option value="baik">Baik</option>
-                                        <option value="rusak">Rusak</option>
-                                        <option value="perlu_perbaikan">
-                                            Perlu Perbaikan
-                                        </option>
-                                    </select>
-
-                                    <label className="checkbox-row">
-                                        <input
-                                            type="checkbox"
-                                            checked={returnForm.mark_vehicle_inactive}
-                                            onChange={(e) =>
-                                                setReturnForm({
-                                                    ...returnForm,
-                                                    mark_vehicle_inactive: e.target.checked,
-                                                })
-                                            }
-                                        />
-                                        Nonaktifkan kendaraan (tidak layak pakai, tindak lanjuti di Maintenance)
-                                    </label>
-
-                                    <label>Catatan Pengembalian</label>
-                                    <textarea
-                                        value={returnForm.return_notes}
-                                        onChange={(e) =>
-                                            setReturnForm({
-                                                ...returnForm,
-                                                return_notes: e.target.value,
-                                            })
-                                        }
-                                    />
-
-                                    <button type="submit" disabled={saving}>
-                                        {saving ? "Menyimpan..." : "Simpan Pengembalian"}
-                                    </button>
-
-                                    <button
-                                        type="button"
-                                        className="outline-button"
-                                        onClick={() => setSelectedBooking(null)}
-                                    >
-                                        Batal
-                                    </button>
-                                </form>
-                            </>
-                        )}
-                    </div>
-                </div>
-            )}
-
-            <Toast
-                message={toast?.message}
-                type={toast?.type}
-                onClose={() => setToast(null)}
+            <PageHeader
+                title="Penggunaan & Pengembalian"
+                description="Catat kendaraan keluar (kilometer awal) dan kembali (kilometer akhir) untuk booking yang sudah disetujui."
             />
 
-            {detailBooking && (
-                <div className="usage-detail-overlay">
-                    <div className="usage-detail-content">
-                        <h2>Rincian Penggunaan & Pengembalian</h2>
-
-                        <div className="usage-detail-booking">
-                            <span>KODE BOOKING</span>
-                            <strong>{detailBooking.booking_code}</strong>
-                        </div>
-
-                        <div className="usage-detail-section">
-                            <h3>Data Penggunaan</h3>
-
-                            <div className="usage-detail-item">
-                                <span>Waktu Mulai Aktual</span>
-                                <strong>
-                                    {formatDate(detailUsage?.actual_start_datetime)}
-                                </strong>
-                            </div>
-
-                            <div className="usage-detail-item">
-                                <span>Kilometer Awal</span>
-                                <strong>
-                                    {detailUsage?.odometer_start ?? "-"} km
-                                </strong>
-                            </div>
-
-                            <div className="usage-detail-item">
-                                <span>Catatan Penggunaan</span>
-                                <strong>
-                                    {detailUsage?.usage_notes || "-"}
-                                </strong>
-                            </div>
-                        </div>
-
-                        <div className="usage-detail-section">
-                            <h3>Data Pengembalian</h3>
-
-                            {detailReturn ? (
-                                <>
-                                    <div className="usage-detail-item">
-                                        <span>Waktu Pengembalian</span>
-                                        <strong>
-                                            {formatDate(detailReturn.actual_return_datetime)}
-                                        </strong>
-                                    </div>
-
-                                    <div className="usage-detail-item">
-                                        <span>Kilometer Akhir</span>
-                                        <strong>
-                                            {detailReturn.odometer_end ?? "-"} km
-                                        </strong>
-                                    </div>
-
-                                    <div className="usage-detail-item">
-                                        <span>Kondisi Kendaraan</span>
-                                        <strong>
-                                            {detailReturn.vehicle_condition || "-"}
-                                        </strong>
-                                    </div>
-
-                                    <div className="usage-detail-item">
-                                        <span>Catatan Pengembalian</span>
-                                        <strong>
-                                            {detailReturn.return_notes || "-"}
-                                        </strong>
-                                    </div>
-                                </>
-                            ) : (
-                                <p className="usage-detail-empty">
-                                    Pengembalian kendaraan belum dicatat.
-                                </p>
-                            )}
-                        </div>
-
-                        <button
-                            type="button"
-                            onClick={() => setDetailBooking(null)}
-                        >
-                            Tutup
-                        </button>
+            <Card flush>
+                <div className="ui-card-header">
+                    <div>
+                        <h2>Booking Disetujui</h2>
+                        <p>Booking pending dan dibatalkan tidak ditampilkan di sini.</p>
                     </div>
+                    <Button variant="secondary" icon="refresh" onClick={loadBookings} disabled={loading}>
+                        Muat ulang
+                    </Button>
                 </div>
+
+                <div className="ui-tabs" role="tablist">
+                    {FILTERS.map((item) => (
+                        <button
+                            key={item.value}
+                            type="button"
+                            role="tab"
+                            aria-selected={filter === item.value}
+                            className={`ui-tab ${filter === item.value ? "active" : ""}`}
+                            onClick={() => setFilter(item.value)}
+                        >
+                            {item.label}
+                            <span>{counts[item.value]}</span>
+                        </button>
+                    ))}
+                </div>
+
+                {loading ? (
+                    <LoadingState text="Memuat data booking..." />
+                ) : error ? (
+                    <ErrorState message={error} onRetry={loadBookings} />
+                ) : visibleRows.length === 0 ? (
+                    <EmptyState
+                        icon="key"
+                        title="Tidak ada data"
+                        description={
+                            filter === "active"
+                                ? "Belum ada booking disetujui yang perlu dicatat penggunaan atau pengembaliannya."
+                                : "Belum ada data pada filter ini."
+                        }
+                    />
+                ) : (
+                    <TableWrap>
+                        <table className="ui-table">
+                            <thead>
+                                <tr>
+                                    <th className="col-no">No</th>
+                                    <th>Kode Booking</th>
+                                    <th>Pemohon</th>
+                                    <th>Kendaraan</th>
+                                    <th>Jadwal</th>
+                                    <th>Status</th>
+                                    <th className="col-actions">Aksi</th>
+                                </tr>
+                            </thead>
+
+                            <tbody>
+                                {visibleRows.map(({ booking, usage, vehicleReturn, status }, index) => (
+                                    <tr key={booking.id}>
+                                        <td className="col-no">{index + 1}</td>
+                                        <td className="col-nowrap">
+                                            <span className="ui-code">{booking.booking_code}</span>
+                                        </td>
+                                        <td>
+                                            <span className="ui-cell-main">{booking.borrower?.full_name || "-"}</span>
+                                            <span className="ui-cell-sub">Pengemudi: {booking.driver_name || "-"}</span>
+                                        </td>
+                                        <td>
+                                            <span className="ui-cell-main">{booking.vehicle?.brand || "-"}</span>
+                                            <span className="ui-cell-sub">{booking.vehicle?.license_plate || ""}</span>
+                                        </td>
+                                        <td className="col-nowrap">
+                                            {formatDateTime(booking.start_datetime)}
+                                            <span className="ui-cell-sub">s.d. {formatDateTime(booking.end_datetime)}</span>
+                                        </td>
+                                        <td>
+                                            <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                                        </td>
+                                        <td className="col-actions">
+                                            <ActionGroup>
+                                                {booking.status === "approved" && !usage && (
+                                                    <ActionButton variant="primary" icon="key" onClick={() => openUsageForm(booking)}>
+                                                        Catat Penggunaan
+                                                    </ActionButton>
+                                                )}
+                                                {booking.status === "approved" && usage && !vehicleReturn && (
+                                                    <ActionButton variant="primary" icon="check" onClick={() => openReturnForm(booking)}>
+                                                        Catat Pengembalian
+                                                    </ActionButton>
+                                                )}
+                                                {usage && (
+                                                    <ActionButton variant="detail" onClick={() => setDetailBooking(booking)}>
+                                                        Rincian
+                                                    </ActionButton>
+                                                )}
+                                            </ActionGroup>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </TableWrap>
+                )}
+            </Card>
+
+            {selectedBooking && !selectedUsage && (
+                <FormModal
+                    formId="usage-form"
+                    title="Catat Penggunaan Kendaraan"
+                    subtitle={`${selectedBooking.booking_code} · ${selectedBooking.vehicle?.brand || ""} ${selectedBooking.vehicle?.license_plate || ""}`}
+                    onClose={closeForm}
+                    onSubmit={handleSubmitUsage}
+                    saving={saving}
+                    submitLabel="Simpan Penggunaan"
+                >
+                    <FormAlert>{formError}</FormAlert>
+
+                    <FormGrid>
+                        <Field label="Waktu Mulai Aktual" required hint="Harus dalam rentang jadwal booking.">
+                            <input
+                                type="datetime-local"
+                                required
+                                value={usageForm.actual_start_datetime}
+                                onChange={(e) => setUsageForm({ ...usageForm, actual_start_datetime: e.target.value })}
+                            />
+                        </Field>
+
+                        <Field label="Kilometer Awal" required>
+                            <input
+                                type="number"
+                                min="0"
+                                required
+                                value={usageForm.odometer_start}
+                                onChange={(e) => setUsageForm({ ...usageForm, odometer_start: e.target.value })}
+                            />
+                        </Field>
+
+                        <Field label="Catatan Penggunaan" full>
+                            <textarea
+                                value={usageForm.usage_notes}
+                                onChange={(e) => setUsageForm({ ...usageForm, usage_notes: e.target.value })}
+                                placeholder="Opsional"
+                            />
+                        </Field>
+                    </FormGrid>
+                </FormModal>
             )}
-        </section>
+
+            {selectedBooking && selectedUsage && (
+                <FormModal
+                    formId="return-form"
+                    title="Catat Pengembalian Kendaraan"
+                    subtitle={`${selectedBooking.booking_code} · km awal ${formatNumber(selectedUsage.odometer_start, " km")}`}
+                    onClose={closeForm}
+                    onSubmit={handleSubmitReturn}
+                    saving={saving}
+                    submitLabel="Simpan Pengembalian"
+                >
+                    <FormAlert>{formError}</FormAlert>
+
+                    <FormGrid>
+                        <Field label="Waktu Pengembalian Aktual" required>
+                            <input
+                                type="datetime-local"
+                                required
+                                value={returnForm.actual_return_datetime}
+                                onChange={(e) => setReturnForm({ ...returnForm, actual_return_datetime: e.target.value })}
+                            />
+                        </Field>
+
+                        <Field label="Kilometer Akhir" required>
+                            <input
+                                type="number"
+                                min={selectedUsage.odometer_start ?? 0}
+                                required
+                                value={returnForm.odometer_end}
+                                onChange={(e) => setReturnForm({ ...returnForm, odometer_end: e.target.value })}
+                            />
+                        </Field>
+
+                        <Field label="Kondisi Kendaraan" required full>
+                            <select
+                                required
+                                value={returnForm.vehicle_condition}
+                                onChange={(e) =>
+                                    setReturnForm({
+                                        ...returnForm,
+                                        vehicle_condition: e.target.value,
+                                        // Usulan otomatis: kondisi tidak baik -> nonaktifkan.
+                                        mark_vehicle_inactive: e.target.value !== "baik",
+                                    })
+                                }
+                            >
+                                <option value="baik">Baik</option>
+                                <option value="rusak">Rusak</option>
+                                <option value="perlu_perbaikan">Perlu Perbaikan</option>
+                            </select>
+                        </Field>
+
+                        <label className="ui-check">
+                            <input
+                                type="checkbox"
+                                checked={returnForm.mark_vehicle_inactive}
+                                onChange={(e) => setReturnForm({ ...returnForm, mark_vehicle_inactive: e.target.checked })}
+                            />
+                            <span>
+                                Nonaktifkan kendaraan (tidak layak pakai)
+                                <small>Kendaraan tidak bisa dibooking sampai diaktifkan kembali. Tindak lanjuti di menu Maintenance.</small>
+                            </span>
+                        </label>
+
+                        <Field label="Catatan Pengembalian" full>
+                            <textarea
+                                value={returnForm.return_notes}
+                                onChange={(e) => setReturnForm({ ...returnForm, return_notes: e.target.value })}
+                                placeholder="Opsional"
+                            />
+                        </Field>
+                    </FormGrid>
+                </FormModal>
+            )}
+
+            {detailBooking && (
+                <Modal
+                    title="Rincian Penggunaan & Pengembalian"
+                    subtitle={detailBooking.booking_code}
+                    onClose={() => setDetailBooking(null)}
+                    footer={
+                        <Button variant="secondary" onClick={() => setDetailBooking(null)}>
+                            Tutup
+                        </Button>
+                    }
+                >
+                    <DetailSection title="Data Penggunaan">
+                        <DetailList
+                            items={[
+                                ["Kendaraan", `${detailBooking.vehicle?.brand || "-"} · ${detailBooking.vehicle?.license_plate || ""}`],
+                                ["Waktu mulai aktual", formatDateTime(detailUsage?.actual_start_datetime)],
+                                ["Kilometer awal", formatNumber(detailUsage?.odometer_start, " km")],
+                                ["Catatan", detailUsage?.usage_notes || "-"],
+                            ]}
+                        />
+                    </DetailSection>
+
+                    <DetailSection title="Data Pengembalian">
+                        {detailReturn ? (
+                            <DetailList
+                                items={[
+                                    ["Waktu kembali", formatDateTime(detailReturn.actual_return_datetime)],
+                                    ["Kilometer akhir", formatNumber(detailReturn.odometer_end, " km")],
+                                    [
+                                        "Jarak tempuh",
+                                        formatNumber(
+                                            Math.max(0, (detailReturn.odometer_end ?? 0) - (detailUsage?.odometer_start ?? 0)),
+                                            " km"
+                                        ),
+                                    ],
+                                    [
+                                        "Kondisi",
+                                        CONDITION_LABELS[detailReturn.vehicle_condition] || detailReturn.vehicle_condition || "-",
+                                    ],
+                                    ["Catatan", detailReturn.return_notes || "-"],
+                                ]}
+                            />
+                        ) : (
+                            <p className="ui-muted">Pengembalian kendaraan belum dicatat.</p>
+                        )}
+                    </DetailSection>
+                </Modal>
+            )}
+        </div>
     );
 }

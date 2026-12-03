@@ -1,33 +1,48 @@
 import { useEffect, useState } from "react";
 import { getAdminVehicles, createVehicle, updateVehicle, deleteVehicle } from "../../services/api";
 import Toast from "../../components/common/Toast";
+import {
+    ActionButton,
+    ActionGroup,
+    Button,
+    Card,
+    ConfirmDeleteModal,
+    EmptyState,
+    ErrorState,
+    Field,
+    FormAlert,
+    FormGrid,
+    FormModal,
+    LoadingState,
+    PageHeader,
+    StatusBadge,
+    TableWrap,
+} from "../../components/common/ui";
+import { OWNERSHIP_LABELS, VEHICLE_STATUS, VEHICLE_TYPE_LABELS } from "../../utils/format";
+
+const EMPTY_FORM = {
+    vehicle_type: "4_wheels",
+    vehicle_category: "",
+    brand: "",
+    license_plate: "",
+    registered_owner: "",
+    ownership_status: "company_owned",
+    status: "active",
+};
 
 function KendaraanAdmin() {
-    const getOwnershipLabel = (status) => {
-        const labels = {
-            company_owned: "Milik Perusahaan",
-            rented: "Sewa",
-            borrowed: "Pinjam",
-        };
-
-        return labels[status] || status;
-    };
     const [vehicles, setVehicles] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
     const [showForm, setShowForm] = useState(false);
     const [editingVehicle, setEditingVehicle] = useState(null);
-    const [formData, setFormData] = useState({
-        vehicle_type: "4_wheels",
-        vehicle_category: "",
-        brand: "",
-        license_plate: "",
-        registered_owner: "",
-        ownership_status: "company_owned",
-    });
+    const [formData, setFormData] = useState(EMPTY_FORM);
+    const [formError, setFormError] = useState("");
     const [saving, setSaving] = useState(false);
     const [toast, setToast] = useState(null);
-
+    const [deleteTarget, setDeleteTarget] = useState(null);
+    const [deleting, setDeleting] = useState(false);
+    const [deleteError, setDeleteError] = useState("");
 
     const fetchVehicles = async () => {
         try {
@@ -43,9 +58,22 @@ function KendaraanAdmin() {
         }
     };
 
+    useEffect(() => {
+        fetchVehicles();
+    }, []);
+
+    const updateField = (name) => (event) =>
+        setFormData((prev) => ({ ...prev, [name]: event.target.value }));
+
+    const openCreate = () => {
+        setEditingVehicle(null);
+        setFormData(EMPTY_FORM);
+        setFormError("");
+        setShowForm(true);
+    };
+
     const handleEdit = (vehicle) => {
         setEditingVehicle(vehicle);
-
         setFormData({
             vehicle_type: vehicle.vehicle_type || "4_wheels",
             vehicle_category: vehicle.vehicle_category || "",
@@ -55,32 +83,14 @@ function KendaraanAdmin() {
             ownership_status: vehicle.ownership_status || "company_owned",
             status: vehicle.status || "active",
         });
-
+        setFormError("");
         setShowForm(true);
     };
 
-    const handleDelete = async (id) => {
-        const confirmDelete = window.confirm(
-            "Apakah Anda yakin ingin menghapus kendaraan ini?"
-        );
-
-        if (!confirmDelete) return;
-
-        try {
-            await deleteVehicle(id);
-
-            setToast({
-                message: "Kendaraan berhasil dihapus!",
-                type: "success",
-            });
-
-            await fetchVehicles();
-        } catch (err) {
-            setToast({
-                message: err.message || "Gagal menghapus kendaraan.",
-                type: "error",
-            });
-        }
+    const closeForm = () => {
+        setShowForm(false);
+        setEditingVehicle(null);
+        setFormError("");
     };
 
     const handleSubmit = async (event) => {
@@ -88,286 +98,252 @@ function KendaraanAdmin() {
 
         try {
             setSaving(true);
-            setError("");
+            setFormError("");
 
             if (editingVehicle) {
                 const result = await updateVehicle(editingVehicle.id, formData);
 
                 // Pesan backend memuat peringatan bila masih ada booking mendatang.
                 setToast({
-                    message: result.message || "Kendaraan berhasil diperbarui!",
+                    message: result.message || "Kendaraan berhasil diperbarui.",
                     type: result.affected_bookings > 0 ? "error" : "success",
                 });
             } else {
-                await createVehicle(formData);
+                // Status kendaraan baru ditentukan backend (default active).
+                const payload = { ...formData };
+                delete payload.status;
+                await createVehicle(payload);
 
-                setToast({
-                    message: "Kendaraan berhasil ditambahkan!",
-                    type: "success",
-                });
+                setToast({ message: "Kendaraan berhasil ditambahkan.", type: "success" });
             }
 
-            setFormData({
-                vehicle_type: "4_wheels",
-                vehicle_category: "",
-                brand: "",
-                license_plate: "",
-                registered_owner: "",
-                ownership_status: "company_owned",
-                status: "active",
-            });
-
-            setEditingVehicle(null);
-            setShowForm(false);
-
+            closeForm();
             await fetchVehicles();
-
         } catch (err) {
-            setToast({
-                message: err.message || "Gagal menyimpan data kendaraan.",
-                type: "error",
-            });
+            setFormError(err.message || "Gagal menyimpan data kendaraan.");
         } finally {
             setSaving(false);
         }
     };
 
-    useEffect(() => {
-        fetchVehicles();
-    }, []);
+    const confirmDelete = async () => {
+        if (!deleteTarget) return;
 
-    const getStatusLabel = (status) => {
-        const labels = {
-            active: "Tersedia",
-            inactive: "Tidak Tersedia",
-        };
+        try {
+            setDeleting(true);
+            setDeleteError("");
 
-        return labels[status] || status;
+            const result = await deleteVehicle(deleteTarget.id);
+
+            setToast({ message: result.message || "Kendaraan berhasil dihapus.", type: "success" });
+            setDeleteTarget(null);
+            await fetchVehicles();
+        } catch (err) {
+            // Backend menolak bila kendaraan punya riwayat booking/maintenance.
+            setDeleteError(err.message || "Gagal menghapus kendaraan.");
+        } finally {
+            setDeleting(false);
+        }
     };
 
     return (
-        <div className="page-content">
-            <Toast
-                message={toast?.message}
-                type={toast?.type}
-                onClose={() => setToast(null)}
+        <div className="ui-page">
+            <Toast message={toast?.message} type={toast?.type} onClose={() => setToast(null)} />
+
+            <PageHeader
+                title="Kendaraan"
+                description="Kelola data armada kendaraan operasional dan status ketersediaannya."
+                actions={
+                    <Button icon="plus" onClick={openCreate}>
+                        Tambah Kendaraan
+                    </Button>
+                }
             />
-            <div className="page-header">
-                <button
-                    className="btn-primary"
-                    onClick={() => setShowForm(true)}
-                >
-                    + Tambah Kendaraan
-                </button>
-            </div>
 
-            {showForm && (
-                <div className="content-card vehicle-form-card">
-                    <div className="content-card-header">
-                        <h3>Tambah Kendaraan</h3>
-                    </div>
-
-                    <form onSubmit={handleSubmit} className="vehicle-form">
-                        <div className="form-group">
-                            <label>Jenis Kendaraan</label>
-                            <select
-                                value={formData.vehicle_type}
-                                onChange={(e) =>
-                                    setFormData({
-                                        ...formData,
-                                        vehicle_type: e.target.value,
-                                    })
-                                }
-                                required
-                            >
-                                <option value="2_wheels">2 Roda</option>
-                                <option value="4_wheels">4 Roda</option>
-                                <option value="6_wheels">6 Roda</option>
-                            </select>
-                        </div>
-
-                        <div className="form-group">
-                            <label>Kategori Kendaraan</label>
-                            <input
-                                type="text"
-                                placeholder="Contoh: Mobil operasional"
-                                value={formData.vehicle_category}
-                                onChange={(e) =>
-                                    setFormData({
-                                        ...formData,
-                                        vehicle_category: e.target.value,
-                                    })
-                                }
-                                required
-                            />
-                        </div>
-
-                        <div className="form-group">
-                            <label>Merek Kendaraan</label>
-                            <input
-                                type="text"
-                                placeholder="Contoh: Toyota Avanza"
-                                value={formData.brand}
-                                onChange={(e) =>
-                                    setFormData({
-                                        ...formData,
-                                        brand: e.target.value,
-                                    })
-                                }
-                                required
-                            />
-                        </div>
-
-                        <div className="form-group">
-                            <label>Nomor Polisi</label>
-                            <input
-                                type="text"
-                                placeholder="Contoh: DK 1234 ABC"
-                                value={formData.license_plate}
-                                onChange={(e) =>
-                                    setFormData({
-                                        ...formData,
-                                        license_plate: e.target.value,
-                                    })
-                                }
-                                required
-                            />
-                        </div>
-
-                        <div className="form-group">
-                            <label>Pemilik Terdaftar</label>
-                            <input
-                                type="text"
-                                placeholder="Nama pemilik kendaraan"
-                                value={formData.registered_owner}
-                                onChange={(e) =>
-                                    setFormData({
-                                        ...formData,
-                                        registered_owner: e.target.value,
-                                    })
-                                }
-                                required
-                            />
-                        </div>
-
-                        <div className="form-group">
-                            <label>Status Kepemilikan</label>
-                            <select
-                                value={formData.ownership_status}
-                                onChange={(e) =>
-                                    setFormData({
-                                        ...formData,
-                                        ownership_status: e.target.value,
-                                    })
-                                }
-                                required
-                            >
-                                <option value="company_owned">Milik Perusahaan</option>
-                                <option value="rented">Sewa</option>
-                                <option value="borrowed">Pinjam</option>
-                            </select>
-                        </div>
-
-                        {editingVehicle && (
-                            <div className="form-group">
-                                <label>Status Kendaraan</label>
-                                <select
-                                    value={formData.status}
-                                    onChange={(e) =>
-                                        setFormData({
-                                            ...formData,
-                                            status: e.target.value,
-                                        })
-                                    }
-                                >
-                                    <option value="active">Tersedia (active)</option>
-                                    <option value="inactive">Tidak Tersedia (inactive)</option>
-                                </select>
-                            </div>
-                        )}
-
-                        <div className="vehicle-form-actions">
-                            <button
-                                type="button"
-                                className="btn-cancel"
-                                onClick={() => setShowForm(false)}
-                            >
-                                Batal
-                            </button>
-
-                            <button
-                                type="submit"
-                                className="btn-primary"
-                                disabled={saving}
-                            >
-                                {saving ? "Menyimpan..." : "Simpan Kendaraan"}
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            )}
-
-            <div className="content-card">
-                <div className="content-card-header">
-                    <h3>Daftar Kendaraan</h3>
-                    <span>{vehicles.length} kendaraan</span>
-                </div>
-
+            <Card
+                flush
+                title="Daftar Kendaraan"
+                subtitle={loading ? "Memuat..." : `${vehicles.length} kendaraan terdaftar`}
+            >
                 {loading ? (
-                    <p className="empty-message">Memuat data kendaraan...</p>
+                    <LoadingState text="Memuat data kendaraan..." />
                 ) : error ? (
-                    <div className="error-message">
-                        {error}
-                        <button onClick={fetchVehicles}>Coba Lagi</button>
-                    </div>
+                    <ErrorState message={error} onRetry={fetchVehicles} />
                 ) : vehicles.length === 0 ? (
-                    <p className="empty-message">Belum ada data kendaraan.</p>
+                    <EmptyState
+                        icon="car"
+                        title="Belum ada kendaraan"
+                        description="Tambahkan kendaraan pertama agar dapat dibooking."
+                        action={<Button icon="plus" onClick={openCreate}>Tambah Kendaraan</Button>}
+                    />
                 ) : (
-                    <div className="table-responsive">
-                        <table className="data-table">
+                    <TableWrap>
+                        <table className="ui-table">
                             <thead>
                                 <tr>
-                                    <th>No.</th>
-                                    <th>Jenis Kendaraan</th>
-                                    <th>Merek</th>
+                                    <th className="col-no">No</th>
+                                    <th>Kendaraan</th>
                                     <th>Nomor Polisi</th>
+                                    <th>Jenis</th>
                                     <th>Kepemilikan</th>
                                     <th>Status</th>
-                                    <th>Aksi</th>
+                                    <th className="col-actions">Aksi</th>
                                 </tr>
                             </thead>
 
                             <tbody>
-                                {vehicles.map((vehicle, index) => (
-                                    <tr key={vehicle.id}>
-                                        <td>{index + 1}</td>
-                                        <td>{vehicle.vehicle_category}</td>
-                                        <td>{vehicle.brand}</td>
-                                        <td>{vehicle.license_plate}</td>
-                                        <td>{getOwnershipLabel(vehicle.ownership_status)}</td>
-                                        <td>{getStatusLabel(vehicle.status)}</td>
-                                        <td>
-                                            <button
-                                                className="btn-edit"
-                                                onClick={() => handleEdit(vehicle)}
-                                            >
-                                                Edit
-                                            </button>
+                                {vehicles.map((vehicle, index) => {
+                                    const status = VEHICLE_STATUS[vehicle.status];
 
-                                            <button
-                                                className="btn-delete"
-                                                onClick={() => handleDelete(vehicle.id)}
-                                            >
-                                                Hapus
-                                            </button>
-                                        </td>
-                                    </tr>
-                                ))}
+                                    return (
+                                        <tr key={vehicle.id}>
+                                            <td className="col-no">{index + 1}</td>
+                                            <td>
+                                                <span className="ui-cell-main">{vehicle.brand}</span>
+                                                <span className="ui-cell-sub">{vehicle.vehicle_category}</span>
+                                            </td>
+                                            <td className="col-nowrap">{vehicle.license_plate}</td>
+                                            <td className="col-nowrap">
+                                                {VEHICLE_TYPE_LABELS[vehicle.vehicle_type] || vehicle.vehicle_type}
+                                            </td>
+                                            <td className="col-nowrap">
+                                                {OWNERSHIP_LABELS[vehicle.ownership_status] || vehicle.ownership_status}
+                                            </td>
+                                            <td>
+                                                <StatusBadge tone={status?.tone}>
+                                                    {status?.label || vehicle.status}
+                                                </StatusBadge>
+                                            </td>
+                                            <td className="col-actions">
+                                                <ActionGroup>
+                                                    <ActionButton variant="edit" onClick={() => handleEdit(vehicle)}>
+                                                        Edit
+                                                    </ActionButton>
+                                                    <ActionButton
+                                                        variant="delete"
+                                                        onClick={() => {
+                                                            setDeleteError("");
+                                                            setDeleteTarget(vehicle);
+                                                        }}
+                                                    >
+                                                        Hapus
+                                                    </ActionButton>
+                                                </ActionGroup>
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
                             </tbody>
                         </table>
-                    </div>
+                    </TableWrap>
                 )}
-            </div>
+            </Card>
+
+            {showForm && (
+                <FormModal
+                    formId="vehicle-form"
+                    title={editingVehicle ? "Edit Kendaraan" : "Tambah Kendaraan"}
+                    subtitle={
+                        editingVehicle
+                            ? `${editingVehicle.brand} · ${editingVehicle.license_plate}`
+                            : "Lengkapi data kendaraan operasional."
+                    }
+                    onClose={closeForm}
+                    onSubmit={handleSubmit}
+                    saving={saving}
+                    submitLabel={editingVehicle ? "Simpan Perubahan" : "Simpan Kendaraan"}
+                >
+                    <FormAlert>{formError}</FormAlert>
+
+                    <FormGrid>
+                        <Field label="Jenis Kendaraan" required>
+                            <select value={formData.vehicle_type} onChange={updateField("vehicle_type")} required>
+                                <option value="2_wheels">2 Roda</option>
+                                <option value="4_wheels">4 Roda</option>
+                                <option value="6_wheels">6 Roda</option>
+                            </select>
+                        </Field>
+
+                        <Field label="Kategori Kendaraan" required>
+                            <input
+                                type="text"
+                                placeholder="Contoh: Mobil operasional"
+                                value={formData.vehicle_category}
+                                onChange={updateField("vehicle_category")}
+                                required
+                            />
+                        </Field>
+
+                        <Field label="Merek Kendaraan" required>
+                            <input
+                                type="text"
+                                placeholder="Contoh: Toyota Avanza"
+                                value={formData.brand}
+                                onChange={updateField("brand")}
+                                required
+                            />
+                        </Field>
+
+                        <Field label="Nomor Polisi" required>
+                            <input
+                                type="text"
+                                placeholder="Contoh: DK 1234 ABC"
+                                value={formData.license_plate}
+                                onChange={updateField("license_plate")}
+                                required
+                            />
+                        </Field>
+
+                        <Field label="Pemilik Terdaftar" required>
+                            <input
+                                type="text"
+                                placeholder="Nama pemilik kendaraan"
+                                value={formData.registered_owner}
+                                onChange={updateField("registered_owner")}
+                                required
+                            />
+                        </Field>
+
+                        <Field label="Status Kepemilikan" required>
+                            <select value={formData.ownership_status} onChange={updateField("ownership_status")} required>
+                                <option value="company_owned">Milik Perusahaan</option>
+                                <option value="rented">Sewa</option>
+                                <option value="borrowed">Pinjam</option>
+                            </select>
+                        </Field>
+
+                        {editingVehicle && (
+                            <Field
+                                label="Status Kendaraan"
+                                full
+                                hint="Kendaraan tidak tersedia tidak dapat dibooking. Booking yang sudah ada tetap tersimpan."
+                            >
+                                <select value={formData.status} onChange={updateField("status")}>
+                                    <option value="active">Tersedia (active)</option>
+                                    <option value="inactive">Tidak Tersedia (inactive)</option>
+                                </select>
+                            </Field>
+                        )}
+                    </FormGrid>
+                </FormModal>
+            )}
+
+            {deleteTarget && (
+                <ConfirmDeleteModal
+                    title="Hapus kendaraan?"
+                    description="Kendaraan berikut akan dihapus dari daftar armada dan tidak bisa dipilih lagi untuk booking."
+                    details={[
+                        ["Kendaraan", deleteTarget.brand],
+                        ["Nomor polisi", deleteTarget.license_plate],
+                        ["Kategori", deleteTarget.vehicle_category],
+                    ]}
+                    note="Kendaraan yang sudah memiliki riwayat booking atau maintenance tidak dapat dihapus."
+                    deleting={deleting}
+                    error={deleteError}
+                    onConfirm={confirmDelete}
+                    onClose={() => setDeleteTarget(null)}
+                />
+            )}
         </div>
     );
 }
